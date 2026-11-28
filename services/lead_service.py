@@ -6,22 +6,35 @@ from services.auth_service import registrar_auditoria
 from services.scoring_service import calcular_score_explicavel
 
 
-def _garantir_permissao_escrita(usuario: Usuario):
-    """Bloqueia qualquer operação de escrita para contas VISITANTE."""
-    if usuario and usuario.perfil == "VISITANTE":
+def _resolver_usuario(db: Session, usuario) -> Optional[Usuario]:
+    if usuario is None:
+        return None
+    if isinstance(usuario, int):
+        return db.query(Usuario).filter(Usuario.id == usuario).first()
+    return usuario
+
+
+def _garantir_permissao_escrita(db: Session, usuario):
+    """Bloqueia qualquer operação de escrita para contas VISITANTE (aceita objeto Usuario ou int ID)."""
+    user_obj = _resolver_usuario(db, usuario)
+    if user_obj and getattr(user_obj, "perfil", None) == "VISITANTE":
         raise PermissionError("Perfil Visitante possui acesso somente leitura e não pode alterar registros.")
 
 
-def listar_leads_visiveis(db: Session, usuario: Usuario) -> List[Lead]:
+def listar_leads_visiveis(db: Session, usuario) -> List[Lead]:
     """
     Retorna os leads conforme o perfil de acesso (RBAC):
     - ADMINISTRADOR, GESTOR e VISITANTE (somente leitura): visualizam toda a carteira.
     - CORRETOR: visualiza apenas os leads atribuídos a ele.
     """
-    if usuario.perfil in ["ADMINISTRADOR", "GESTOR", "VISITANTE"]:
+    user_obj = _resolver_usuario(db, usuario)
+    if not user_obj:
+        return []
+
+    if user_obj.perfil in ["ADMINISTRADOR", "GESTOR", "VISITANTE"]:
         return db.query(Lead).order_by(Lead.criado_em.desc()).all()
 
-    corretor = db.query(Corretor).filter(Corretor.usuario_id == usuario.id).first()
+    corretor = db.query(Corretor).filter(Corretor.usuario_id == user_obj.id).first()
     if not corretor:
         return []
     return db.query(Lead).filter(Lead.corretor_id == corretor.id).order_by(Lead.criado_em.desc()).all()
@@ -99,13 +112,16 @@ def recalcular_e_salvar_score(db: Session, lead: Lead, usuario_id: Optional[int]
     return resultado
 
 
-def criar_lead(db: Session, usuario: Usuario, dados: Dict) -> Lead:
+def criar_lead(db: Session, usuario, dados: Dict) -> Lead:
     """Cadastra um novo lead, calcula o Score IA inicial e registra auditoria."""
-    _garantir_permissao_escrita(usuario)
+    _garantir_permissao_escrita(db, usuario)
+    user_obj = _resolver_usuario(db, usuario)
+    usuario_id = user_obj.id if user_obj else (usuario if isinstance(usuario, int) else None)
+    perfil_usuario = getattr(user_obj, "perfil", None)
 
     corretor_id = dados.get("corretor_id")
-    if not corretor_id and usuario.perfil == "CORRETOR":
-        corr = db.query(Corretor).filter(Corretor.usuario_id == usuario.id).first()
+    if not corretor_id and perfil_usuario == "CORRETOR" and usuario_id:
+        corr = db.query(Corretor).filter(Corretor.usuario_id == usuario_id).first()
         if corr:
             corretor_id = corr.id
 
@@ -140,20 +156,21 @@ def criar_lead(db: Session, usuario: Usuario, dados: Dict) -> Lead:
     db.flush()
 
     resultado_ia = recalcular_e_salvar_score(db, novo_lead)
-    registrar_auditoria(
-        db,
-        usuario.id,
-        "CRIAR_LEAD",
-        "Lead",
-        novo_lead.id,
-        f"Score inicial={resultado_ia['score']} ({resultado_ia['classificacao']})",
-    )
+    if usuario_id:
+        registrar_auditoria(
+            db,
+            usuario_id,
+            "CRIAR_LEAD",
+            "Lead",
+            novo_lead.id,
+            f"Score inicial={resultado_ia['score']} ({resultado_ia['classificacao']})",
+        )
     return novo_lead
 
 
 def registrar_nova_interacao(
     db: Session,
-    usuario: Usuario,
+    usuario,
     lead_id: int,
     tipo_contato: str,
     resumo: str,
@@ -164,7 +181,9 @@ def registrar_nova_interacao(
     novo_status: Optional[str] = None,
 ) -> Optional[Lead]:
     """Registra nova interação comercial, atualiza métricas do lead e recalcula o Score IA."""
-    _garantir_permissao_escrita(usuario)
+    _garantir_permissao_escrita(db, usuario)
+    user_obj = _resolver_usuario(db, usuario)
+    usuario_id = user_obj.id if user_obj else (usuario if isinstance(usuario, int) else None)
 
     lead = obter_lead_por_id(db, lead_id)
     if not lead:
@@ -173,7 +192,7 @@ def registrar_nova_interacao(
     campos_interacao = {c.name for c in Interacao.__table__.columns}
     dados_interacao = {
         "lead_id": lead.id,
-        "usuario_id": usuario.id,
+        "usuario_id": usuario_id,
         "tipo": tipo_contato,
         "canal": tipo_contato,
         "descricao": resumo.strip(),
@@ -193,14 +212,15 @@ def registrar_nova_interacao(
         lead.status_comercial = novo_status
 
     resultado_ia = recalcular_e_salvar_score(db, lead)
-    registrar_auditoria(
-        db,
-        usuario.id,
-        "INTERACAO_LEAD",
-        "Lead",
-        lead.id,
-        f"{tipo_contato} · Novo score={resultado_ia['score']}",
-    )
+    if usuario_id:
+        registrar_auditoria(
+            db,
+            usuario_id,
+            "INTERACAO_LEAD",
+            "Lead",
+            lead.id,
+            f"{tipo_contato} · Novo score={resultado_ia['score']}",
+        )
     return lead
 
 
