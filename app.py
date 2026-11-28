@@ -1,107 +1,688 @@
-import joblib
+from datetime import datetime, timedelta
 import pandas as pd
+import plotly.express as px
 import streamlit as st
-from treinar_modelo import FeatureEngineer
+from database.connection import Base, engine, get_db
+from database.models import Corretor, HistoricoAtividade, Imovel, Lead, Usuario
+from modules.imoveis_view import render_catalogo_imoveis
+from modules.leads_view import render_gestao_leads
+from services.auth_service import (
+    autenticar_usuario,
+    gerar_hash_senha,
+    gerar_token_recuperacao,
+    inicializar_admin_padrao,
+    redefinir_senha_com_token,
+    registrar_auditoria,
+)
+from services.lead_service import listar_leads_visiveis
+from services.scoring_service import calcular_score_explicavel
+from utils.theme import (
+    PALETTE,
+    aplicar_tema_saas,
+    badge_html,
+    render_empty_state,
+    render_kpi_card,
+    render_page_header,
+)
+
+# Importações opcionais dos módulos já criados na sua pasta modules/
+try:
+    from modules.kanban_view import render_funil_kanban
+    HAS_KANBAN = True
+except Exception:
+    HAS_KANBAN = False
+
+try:
+    from modules.agenda_view import render_agenda_followup
+    HAS_AGENDA = True
+except Exception:
+    HAS_AGENDA = False
 
 st.set_page_config(
-    page_title="LeadScore AI — Inteligência Imobiliária",
-    page_icon="🏢",
-    layout="wide"
+    page_title="ImobiCore AI — Plataforma de Inteligência Comercial",
+    page_icon="◈",
+    layout="wide",
+    initial_sidebar_state="expanded",
 )
 
-@st.cache_resource
-def carregar_modelo():
-    return joblib.load('modelo_lead_scoring.joblib')
+Base.metadata.create_all(bind=engine)
+db = get_db()
+inicializar_admin_padrao(db)
+aplicar_tema_saas()
 
-modelo = carregar_modelo()
 
-st.title("🏢 LeadScore AI — Preditor de Conversão Imobiliária")
-st.markdown(
-    "Insira os dados de atendimento e perfil do cliente para calcular a **probabilidade de fechamento** "
-    "e receber a recomendação comercial em tempo real."
-)
-st.divider()
+def _iniciais_usuario(nome: str) -> str:
+    partes = [p[0].upper() for p in (nome or "U").split() if p]
+    return "".join(partes[:2]) if partes else "U"
 
-col1, col2 = st.columns(2)
 
-with col1:
-    st.subheader("📋 Perfil do Lead e Imóvel")
-    canal_origem = st.selectbox(
-        "Canal de Origem do Lead",
-        ['Portal Imobiliário', 'Instagram/Facebook Ads', 'Google Search', 'Indicação', 'Site Próprio']
+def tela_login():
+    st.markdown("<div style='height: 3vh;'></div>", unsafe_allow_html=True)
+    _, col_centro, _ = st.columns([1, 1.35, 1])
+
+    with col_centro:
+        st.markdown(
+            f"""
+            <div style="text-align:center; margin-bottom:1.75rem;">
+                <div style="display:inline-flex; align-items:center; justify-content:center;
+                            width:48px; height:48px; border-radius:12px;
+                            background:linear-gradient(135deg, {PALETTE['accent']}, #4F46E5);
+                            color:#FFF; font-weight:700; font-size:1.3rem; margin-bottom:0.8rem;">
+                    ◈
+                </div>
+                <div style="font-size:1.65rem; font-weight:700; color:{PALETTE['text_primary']}; letter-spacing:-0.02em;">
+                    ImobiCore AI
+                </div>
+                <div style="font-size:0.9rem; color:{PALETTE['text_secondary']}; margin-top:4px;">
+                    Plataforma de Gestão Comercial e Lead Scoring Imobiliário
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        aba_login, aba_recuperar = st.tabs(["Acesso ao Sistema", "Recuperar Senha"])
+
+        with aba_login:
+            with st.form("form_login"):
+                email = st.text_input("E-mail corporativo", placeholder="nome@imobiliaria.com")
+                senha = st.text_input("Senha", type="password", placeholder="Digite sua senha")
+                st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
+                entrar = st.form_submit_button("Entrar na Plataforma", type="primary", use_container_width=True)
+
+                if entrar:
+                    with st.spinner("Validando credenciais..."):
+                        user = autenticar_usuario(db, email, senha)
+                    if user:
+                        st.session_state["usuario_id"] = user.id
+                        st.session_state["usuario_nome"] = user.nome
+                        st.session_state["usuario_perfil"] = user.perfil
+                        st.rerun()
+                    else:
+                        st.error("Credenciais inválidas ou conta desativada.")
+
+            with st.expander("Credenciais padrão de primeiro acesso"):
+                st.code("E-mail: admin@imobiliaria.com\nSenha:  Admin@123")
+
+        with aba_recuperar:
+            st.markdown("Informe seu e-mail cadastrado para gerar um código de redefinição.")
+            email_rec = st.text_input("E-mail cadastrado", key="email_rec")
+            if st.button("Solicitar Código", use_container_width=True):
+                token = gerar_token_recuperacao(db, email_rec)
+                if token:
+                    st.info(f"Código de verificação gerado: **{token}**")
+                else:
+                    st.error("E-mail não localizado na base ativa.")
+
+            st.divider()
+            with st.form("form_redefinir"):
+                token_in = st.text_input("Código de verificação")
+                nova_senha = st.text_input("Nova senha (mínimo 6 caracteres)", type="password")
+                confirmar = st.form_submit_button("Confirmar Nova Senha", type="primary", use_container_width=True)
+                if confirmar:
+                    if len(nova_senha) < 6:
+                        st.warning("Utilize no mínimo 6 caracteres.")
+                    elif redefinir_senha_com_token(db, email_rec, token_in, nova_senha):
+                        st.success("Senha atualizada. Acesse pela aba de login.")
+                    else:
+                        st.error("Código inválido ou expirado.")
+
+
+def render_dashboard_executivo(usuario_logado: Usuario):
+    render_page_header(
+        "Dashboard Executivo",
+        "Indicadores comerciais em tempo real extraídos diretamente da operação.",
+        categoria="Gestão Comercial",
     )
-    finalidade = st.selectbox(
-        "Finalidade",
-        ['Compra - Moradia', 'Compra - Investimento', 'Locação']
-    )
-    tipo_imovel = st.selectbox(
-        "Tipo de Imóvel",
-        ['Apartamento', 'Casa em Condomínio', 'Studio/Kitnet', 'Comercial']
-    )
-    renda_mensal = st.number_input(
-        "Renda Mensal Declarada (R$)",
-        min_value=1500.0, max_value=150000.0, value=9500.0, step=500.0
-    )
-    valor_imovel = st.number_input(
-        "Valor do Imóvel de Interesse (R$)",
-        min_value=1000.0, max_value=5000000.0, value=480000.0, step=10000.0
+
+    leads = listar_leads_visiveis(db, usuario_logado)
+    corretores = db.query(Corretor).all()
+    mapa_corretores = {c.id: c.usuario.nome for c in corretores if c.usuario}
+
+    # Barra de Filtros Globais do Dashboard
+    with st.container(border=True):
+        f1, f2, f3, f4 = st.columns(4)
+        periodo = f1.selectbox("Período", ["Todo o histórico", "Últimos 7 dias", "Últimos 30 dias", "Últimos 90 dias"])
+        origens = ["Todas"] + sorted(list({l.canal_origem for l in leads if l.canal_origem}))
+        filtro_origem = f2.selectbox("Origem", origens)
+        filtro_status = f3.selectbox("Situação", ["Todas", "Ativo", "Qualificado", "Convertido", "Perdido"])
+        opcoes_corr = ["Todos"] + list(mapa_corretores.values())
+        filtro_corr = f4.selectbox(
+            "Corretor",
+            opcoes_corr,
+            disabled=(usuario_logado.perfil == "CORRETOR"),
+        )
+
+    # Aplicação dos filtros reais
+    leads_f = leads
+    if periodo != "Todo o histórico":
+        dias_map = {"Últimos 7 dias": 7, "Últimos 30 dias": 30, "Últimos 90 dias": 90}
+        corte = datetime.utcnow() - timedelta(days=dias_map[periodo])
+        leads_f = [l for l in leads_f if l.criado_em and l.criado_em >= corte]
+    if filtro_origem != "Todas":
+        leads_f = [l for l in leads_f if l.canal_origem == filtro_origem]
+    if filtro_status != "Todas":
+        leads_f = [l for l in leads_f if l.status_comercial == filtro_status]
+    if filtro_corr != "Todos":
+        leads_f = [l for l in leads_f if mapa_corretores.get(l.corretor_id) == filtro_corr]
+
+    total = len(leads_f)
+    quentes = sum(1 for l in leads_f if l.classificacao_atual == "LEAD QUENTE")
+    mornos = sum(1 for l in leads_f if l.classificacao_atual == "LEAD MORNO")
+    frios = sum(1 for l in leads_f if l.classificacao_atual == "LEAD FRIO")
+    convertidos = sum(1 for l in leads_f if l.status_comercial == "Convertido")
+    perdidos = sum(1 for l in leads_f if l.status_comercial == "Perdido")
+    taxa_conv = (convertidos / total * 100.0) if total > 0 else 0.0
+    sla_medio = (sum(l.tempo_resposta_min or 0 for l in leads_f) / total) if total > 0 else 0.0
+    pipeline_valor = sum(l.valor_orcamento or 0 for l in leads_f if l.status_comercial not in ["Convertido", "Perdido"])
+
+    # Grade de KPI Cards (Linha 1)
+    k1, k2, k3, k4 = st.columns(4)
+    with k1:
+        render_kpi_card("Total de Leads", f"{total}", "Base filtrada ativa no CRM", delta="Base Real", cor_delta="neutral")
+    with k2:
+        render_kpi_card("Leads Quentes", f"{quentes}", f"{mornos} mornos · {frios} frios", delta="Alta Prioridade", cor_delta="danger")
+    with k3:
+        render_kpi_card("Taxa de Conversão", f"{taxa_conv:.1f}%", f"{convertidos} convertido(s) · {perdidos} perdido(s)", delta="Fechamentos", cor_delta="positive")
+    with k4:
+        render_kpi_card("SLA Médio de Resposta", f"{sla_medio:.0f} min", f"Volume ativo: R$ {pipeline_valor:,.0f}", delta="Atendimento", cor_delta="warning" if sla_medio > 30 else "positive")
+
+    st.markdown("<div style='height:0.75rem;'></div>", unsafe_allow_html=True)
+
+    if total == 0:
+        render_empty_state(
+            "Nenhum dado disponível para os filtros selecionados",
+            "Cadastre novos leads no módulo Gestão de Leads (CRM) ou amplie o período de filtro acima para visualizar os gráficos.",
+        )
+        return
+
+    df_leads = pd.DataFrame([
+        {
+            "Data": l.criado_em.date() if l.criado_em else datetime.utcnow().date(),
+            "Origem": l.canal_origem or "Não informado",
+            "Classificação": l.classificacao_atual or "LEAD FRIO",
+            "Status": l.status_comercial or "Ativo",
+            "Corretor": mapa_corretores.get(l.corretor_id, "Não atribuído"),
+            "Orçamento": l.valor_orcamento or 0.0,
+            "Score": l.score_atual or 0.0,
+        }
+        for l in leads_f
+    ])
+
+    g1, g2 = st.columns(2)
+    with g1:
+        with st.container(border=True):
+            st.subheader("Distribuição por Origem")
+            origem_df = df_leads.groupby("Origem", as_index=False).size().rename(columns={"size": "Leads"})
+            fig_orig = px.bar(
+                origem_df,
+                x="Origem",
+                y="Leads",
+                color_discrete_sequence=[PALETTE["accent"]],
+                template="plotly_dark",
+            )
+            fig_orig.update_layout(
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+                margin=dict(l=10, r=10, t=10, b=10),
+                height=310,
+            )
+            st.plotly_chart(fig_orig, use_container_width=True)
+
+    with g2:
+        with st.container(border=True):
+            st.subheader("Qualificação por Temperatura (IA)")
+            temp_df = df_leads.groupby("Classificação", as_index=False).size().rename(columns={"size": "Quantidade"})
+            fig_temp = px.pie(
+                temp_df,
+                names="Classificação",
+                values="Quantidade",
+                hole=0.58,
+                color="Classificação",
+                color_discrete_map={
+                    "LEAD QUENTE": PALETTE["danger"],
+                    "LEAD MORNO": PALETTE["warning"],
+                    "LEAD FRIO": "#60A5FA",
+                },
+                template="plotly_dark",
+            )
+            fig_temp.update_layout(
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+                margin=dict(l=10, r=10, t=10, b=10),
+                height=310,
+            )
+            st.plotly_chart(fig_temp, use_container_width=True)
+
+    g3, g4 = st.columns([1.4, 1])
+    with g3:
+        with st.container(border=True):
+            st.subheader("Evolução de Oportunidades por Período")
+            evo_df = df_leads.groupby("Data", as_index=False).size().rename(columns={"size": "Novos Leads"})
+            fig_evo = px.area(
+                evo_df,
+                x="Data",
+                y="Novos Leads",
+                color_discrete_sequence=[PALETTE["accent"]],
+                template="plotly_dark",
+            )
+            fig_evo.update_layout(
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+                margin=dict(l=10, r=10, t=10, b=10),
+                height=290,
+            )
+            st.plotly_chart(fig_evo, use_container_width=True)
+
+    with g4:
+        with st.container(border=True):
+            st.subheader("Desempenho por Corretor")
+            perf_df = (
+                df_leads.groupby("Corretor", as_index=False)
+                .agg(Leads=("Score", "count"), Score_Medio=("Score", "mean"))
+                .sort_values(by="Leads", ascending=False)
+            )
+            perf_df["Score_Medio"] = perf_df["Score_Medio"].round(1)
+            st.dataframe(perf_df, use_container_width=True, hide_index=True, height=290)
+
+
+def render_simulador_ia():
+    render_page_header(
+        "Simulador de Lead Scoring (IA)",
+        "Avalie cenários em tempo real com o modelo Gradient Boosting e inspeccione os fatores determinantes.",
+        categoria="Inteligência Artificial",
     )
 
-with col2:
-    st.subheader("⚡ Métricas de Atendimento e Funil")
-    tempo_resposta_min = st.slider(
-        "Tempo de Primeira Resposta do Corretor (minutos)",
-        min_value=1, max_value=360, value=12
+    col_form, col_res = st.columns([1.25, 1])
+
+    with col_form:
+        with st.form("form_simulador_saas"):
+            st.markdown("#### 1. Perfil Imobiliário e Financeiro")
+            c1, c2 = st.columns(2)
+            canal_origem = c1.selectbox(
+                "Canal de Origem",
+                ["Portal Imobiliário", "Instagram/Facebook Ads", "Google Search", "Indicação", "Site Próprio"],
+            )
+            finalidade = c2.selectbox("Finalidade", ["Compra - Moradia", "Compra - Investimento", "Locação"])
+            tipo_imovel = c1.selectbox("Tipo de Imóvel", ["Apartamento", "Casa em Condomínio", "Studio/Kitnet", "Comercial"])
+            forma_pagamento = c2.selectbox(
+                "Forma de Pagamento",
+                ["Financiamento Bancário", "À vista", "FGTS + Financiamento", "Permuta"],
+            )
+            renda_mensal = c1.number_input("Renda Mensal (R$)", min_value=1500.0, max_value=250000.0, value=9500.0, step=500.0)
+            valor_orcamento = c2.number_input("Orçamento do Imóvel (R$)", min_value=1000.0, max_value=10000000.0, value=480000.0, step=10000.0)
+
+            st.divider()
+            st.markdown("#### 2. Métricas de Atendimento e Engajamento")
+            c3, c4 = st.columns(2)
+            tempo_resposta_min = c3.number_input("Tempo de 1ª Resposta (min)", min_value=1, max_value=1440, value=12)
+            mensagens_trocadas = c4.number_input("Mensagens Trocadas", min_value=0, max_value=100, value=8)
+            dias_no_funil = c3.number_input("Dias no Funil", min_value=1, max_value=180, value=7)
+            urgencia = c4.selectbox("Urgência", ["Imediata (até 30 dias)", "Média (1 a 3 meses)", "Baixa (+3 meses)"])
+
+            visita_realizada = st.checkbox("Visita presencial ou virtual já realizada", value=True)
+            simulacao_credito = st.checkbox("Simulação de crédito ou proposta iniciada", value=False)
+
+            st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
+            simular = st.form_submit_button("Calcular Pontuação e Diagnóstico", type="primary", use_container_width=True)
+
+    with col_res:
+        if simular:
+            resultado = calcular_score_explicavel({
+                "canal_origem": canal_origem,
+                "finalidade": finalidade,
+                "tipo_imovel": tipo_imovel,
+                "renda_mensal": renda_mensal,
+                "valor_orcamento": valor_orcamento,
+                "forma_pagamento": forma_pagamento,
+                "tempo_resposta_min": tempo_resposta_min,
+                "mensagens_trocadas": mensagens_trocadas,
+                "dias_no_funil": dias_no_funil,
+                "urgencia": urgencia,
+                "visita_realizada": visita_realizada,
+                "simulacao_credito": simulacao_credito,
+            })
+
+            tipo_badge = "quente" if "QUENTE" in resultado["classificacao"] else ("morno" if "MORNO" in resultado["classificacao"] else "frio")
+            with st.container(border=True):
+                st.markdown(badge_html(resultado["classificacao"], tipo_badge), unsafe_allow_html=True)
+                st.markdown(
+                    f"<div style='font-size:2.6rem; font-weight:700; margin:0.5rem 0;'>{resultado['score']} <span style='font-size:1rem; color:{PALETTE['text_secondary']};'>/ 100 pts</span></div>",
+                    unsafe_allow_html=True,
+                )
+                st.caption(resultado["justificativa"])
+                st.divider()
+                st.markdown("**Próxima Ação Comercial Recomendada**")
+                st.info(resultado["proxima_acao"])
+
+            with st.container(border=True):
+                st.markdown("**Fatores Positivos**")
+                for f in resultado["fatores_positivos"]:
+                    st.markdown(f"• {f}")
+                st.divider()
+                st.markdown("**Fatores de Atenção**")
+                for f in resultado["fatores_negativos"]:
+                    st.markdown(f"• {f}")
+        else:
+            render_empty_state(
+                "Aguardando parâmetros de simulação",
+                "Preencha o perfil financeiro e as métricas de atendimento ao lado para gerar o diagnóstico explicável do modelo.",
+            )
+
+
+def render_recomendacoes_inteligentes(usuario_logado: Usuario):
+    render_page_header(
+        "Central de Recomendações Inteligentes",
+        "Priorização automática da carteira ativa com base no Score IA e tempo sem contato.",
+        categoria="Inteligência Artificial",
     )
-    mensagens_trocadas = st.slider(
-        "Quantidade de Mensagens Trocadas",
-        min_value=0, max_value=40, value=8
+    leads = [l for l in listar_leads_visiveis(db, usuario_logado) if l.status_comercial not in ["Convertido", "Perdido"]]
+
+    if not leads:
+        render_empty_state(
+            "Nenhum lead ativo para priorizar",
+            "Cadastre leads no CRM para receber recomendações automatizadas de abordagem.",
+        )
+        return
+
+    leads_ordenados = sorted(leads, key=lambda x: x.score_atual or 0, reverse=True)
+    for l in leads_ordenados[:15]:
+        tipo_b = "quente" if l.classificacao_atual == "LEAD QUENTE" else ("morno" if l.classificacao_atual == "LEAD MORNO" else "frio")
+        with st.container(border=True):
+            c1, c2, c3 = st.columns([2.2, 2.5, 1.1])
+            c1.markdown(
+                f"**{l.nome_completo}** (`#{l.id}`)<br>"
+                f"<span style='color:{PALETTE['text_secondary']}; font-size:0.85rem;'>{l.tipo_imovel} · R$ {l.valor_orcamento:,.0f}</span>",
+                unsafe_allow_html=True,
+            )
+            ultima_p = l.pontuacoes[-1] if l.pontuacoes else None
+            rec_texto = ultima_p.recomendacao if ultima_p else "Atualizar interações para gerar recomendação."
+            c2.markdown(f"**Ação Sugerida:** {rec_texto}")
+            c3.markdown(
+                f"{badge_html(f'{l.score_atual:.0f} pts', tipo_b)}<br>"
+                f"<span style='font-size:0.78rem; color:{PALETTE['text_secondary']};'>{l.classificacao_atual}</span>",
+                unsafe_allow_html=True,
+            )
+
+
+def render_usuarios_corretores(usuario_atual: Usuario):
+    render_page_header(
+        "Usuários e Corretores",
+        "Gerenciamento de contas, permissões de acesso e metas comerciais da equipe.",
+        categoria="Administração",
     )
-    dias_no_funil = st.slider(
-        "Dias no Funil de Vendas",
-        min_value=1, max_value=60, value=7
+
+    if usuario_atual.perfil != "ADMINISTRADOR":
+        st.warning("Acesso restrito ao perfil Administrador.")
+        return
+
+    tab_lista, tab_novo = st.tabs(["Equipe Cadastrada", "Novo Usuário"])
+
+    with tab_lista:
+        usuarios = db.query(Usuario).all()
+        for u in usuarios:
+            with st.container(border=True):
+                c1, c2, c3, c4 = st.columns([2.6, 1.5, 1.3, 1.4])
+                iniciais = _iniciais_usuario(u.nome)
+                c1.markdown(
+                    f"""
+                    <div style="display:flex; align-items:center; gap:12px;">
+                        <div style="width:38px; height:38px; border-radius:50%; background:{PALETTE['accent_soft']};
+                                    color:{PALETTE['accent']}; display:flex; align-items:center; justify-content:center;
+                                    font-weight:700; font-size:0.85rem;">{iniciais}</div>
+                        <div>
+                            <div style="font-weight:600;">{u.nome}</div>
+                            <div style="font-size:0.82rem; color:{PALETTE['text_secondary']};">{u.email}</div>
+                        </div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+                c2.markdown(f"**Perfil**<br>{u.perfil}", unsafe_allow_html=True)
+                c3.markdown(
+                    badge_html("Ativo" if u.ativo else "Inativo", "ativo" if u.ativo else "inativo"),
+                    unsafe_allow_html=True,
+                )
+                if u.id != usuario_atual.id:
+                    novo_st = not u.ativo
+                    if c4.button("Desativar" if u.ativo else "Reativar", key=f"usr_tgl_{u.id}", use_container_width=True):
+                        u.ativo = novo_st
+                        db.commit()
+                        registrar_auditoria(db, usuario_atual.id, "STATUS_USUARIO", "Usuario", u.id, f"Ativo={novo_st}")
+                        st.rerun()
+
+    with tab_novo:
+        with st.form("form_usuario_saas"):
+            st.markdown("#### 1. Credenciais e Nível de Acesso")
+            c1, c2 = st.columns(2)
+            nome = c1.text_input("Nome Completo *")
+            email = c2.text_input("E-mail Corporativo *")
+            senha = c1.text_input("Senha Inicial *", type="password")
+            perfil = c2.selectbox("Perfil de Acesso *", ["CORRETOR", "GESTOR", "ADMINISTRADOR"])
+
+            st.divider()
+            st.markdown("#### 2. Dados Comerciais (Corretores e Gestores)")
+            c3, c4 = st.columns(2)
+            creci = c3.text_input("Registro CRECI")
+            telefone = c4.text_input("Telefone / WhatsApp")
+            regiao = c3.text_input("Região de Atuação", placeholder="Ex: Zona Sul, Pinheiros")
+            meta = c4.number_input("Meta Mensal de Vendas", min_value=1, max_value=50, value=3)
+
+            if st.form_submit_button("Cadastrar Membro da Equipe", type="primary", use_container_width=True):
+                if not nome or not email or len(senha) < 6:
+                    st.error("Informe nome, e-mail e senha com pelo menos 6 caracteres.")
+                elif db.query(Usuario).filter(Usuario.email == email.strip().lower()).first():
+                    st.error("E-mail já cadastrado no sistema.")
+                else:
+                    novo_u = Usuario(
+                        nome=nome.strip(),
+                        email=email.strip().lower(),
+                        senha_hash=gerar_hash_senha(senha),
+                        perfil=perfil,
+                        ativo=True,
+                    )
+                    db.add(novo_u)
+                    db.flush()
+                    if perfil in ["CORRETOR", "GESTOR"]:
+                        db.add(Corretor(
+                            usuario_id=novo_u.id,
+                            creci=creci.strip(),
+                            telefone=telefone.strip(),
+                            especialidade_regiao=regiao.strip(),
+                            meta_mensal_vendas=int(meta),
+                        ))
+                    db.commit()
+                    registrar_auditoria(db, usuario_atual.id, "CRIAR_USUARIO", "Usuario", novo_u.id, f"Perfil={perfil}")
+                    st.success(f"Usuário {nome} cadastrado com sucesso.")
+
+
+def render_auditoria_lgpd(usuario_atual: Usuario):
+    render_page_header(
+        "Auditoria e Conformidade LGPD",
+        "Trilha imutável de operações críticas, controle de retenção e governança de dados.",
+        categoria="Administração",
     )
-    visita_realizada = st.toggle("Já realizou visita presencial/virtual?", value=True)
-    simulacao_credito = st.toggle("Já realizou simulação de crédito/proposta?", value=False)
 
-st.divider()
+    if usuario_atual.perfil != "ADMINISTRADOR":
+        st.warning("Acesso restrito ao perfil Administrador.")
+        return
 
-if st.button("🚀 Calcular Score do Lead", type="primary", use_container_width=True):
-    entrada = pd.DataFrame([{
-        'canal_origem': canal_origem,
-        'finalidade': finalidade,
-        'tipo_imovel': tipo_imovel,
-        'renda_mensal': float(renda_mensal),
-        'valor_imovel': float(valor_imovel),
-        'tempo_resposta_min': float(tempo_resposta_min),
-        'mensagens_trocadas': int(mensagens_trocadas),
-        'visita_realizada': int(visita_realizada),
-        'simulacao_credito': int(simulacao_credito),
-        'dias_no_funil': int(dias_no_funil)
-    }])
+    logs = db.query(HistoricoAtividade).order_by(HistoricoAtividade.criado_em.desc()).limit(100).all()
+    k1, k2, k3 = st.columns(3)
+    with k1:
+        render_kpi_card("Eventos Auditados", f"{len(logs)}", "Últimos 100 registros", delta="Ativo", cor_delta="positive")
+    with k2:
+        render_kpi_card("Criptografia de Senhas", "PBKDF2-SHA256", "120.000 iterações + Salt", delta="Seguro", cor_delta="positive")
+    with k3:
+        consentidos = db.query(Lead).filter(Lead.consentimento_lgpd == True).count()
+        render_kpi_card("Leads com Base Legal", f"{consentidos}", "Consentimento registrado", delta="LGPD", cor_delta="neutral")
 
-    probabilidade = modelo.predict_proba(entrada)[0][1]
-    percentual = probabilidade * 100
-
-    if percentual >= 65:
-        status = "🔥 LEAD QUENTE (Alta Probabilidade)"
-        acao = "Prioridade máxima! Acionar corretor sênior imediatamente para envio de proposta formal e fechamento."
-    elif percentual >= 35:
-        status = "🌤️ LEAD MORNO (Potencial Moderado)"
-        acao = "Manter cadência de follow-up consultivo, oferecer opções similares e incentivar agendamento de visita."
+    if not logs:
+        render_empty_state("Nenhum evento registrado", "As operações do sistema aparecerão aqui automaticamente.")
     else:
-        status = "❄️ LEAD FRIO (Baixa Probabilidade)"
-        acao = "Mover para fluxo de nutrição automatizada (e-mail/WhatsApp) e revisar adequação de orçamento."
+        df_logs = pd.DataFrame([
+            {
+                "Data/Hora": l.criado_em.strftime("%d/%m/%Y %H:%M:%S"),
+                "Usuário ID": l.usuario_id or "Sistema",
+                "Ação": l.acao,
+                "Entidade": f"{l.entidade} #{l.entidade_id or '-'}",
+                "Detalhes": l.detalhes or "-",
+            }
+            for l in logs
+        ])
+        st.dataframe(df_logs, use_container_width=True, hide_index=True)
 
-    res1, res2 = st.columns([1, 2])
-    with res1:
-        st.metric(label="Probabilidade de Fechamento", value=f"{percentual:.1f}%")
-    with res2:
-        st.subheader(status)
-        st.info(f"**Ação Recomendada:** {acao}")
 
-    razao = valor_imovel / renda_mensal
-    st.caption(
-        f"📊 Diagnóstico Técnico: Razão Valor/Renda = {razao:.1f}x | "
-        f"SLA de Atendimento = {'Rápido (≤15m)' if tempo_resposta_min <= 15 else 'Lento (>15m)'}"
+def render_configuracoes(usuario_atual: Usuario):
+    render_page_header(
+        "Configurações da Conta e Sistema",
+        "Alteração de senha pessoal e parâmetros da instância ImobiCore AI.",
+        categoria="Administração",
     )
+    with st.container(border=True):
+        st.subheader("Alterar Minha Senha")
+        with st.form("form_trocar_senha_propria"):
+            nova_s = st.text_input("Nova Senha (mínimo 6 caracteres)", type="password")
+            conf_s = st.text_input("Confirmar Nova Senha", type="password")
+            if st.form_submit_button("Atualizar Senha", type="primary"):
+                if len(nova_s) < 6 or nova_s != conf_s:
+                    st.error("As senhas não conferem ou possuem menos de 6 caracteres.")
+                else:
+                    usuario_atual.senha_hash = gerar_hash_senha(nova_s)
+                    db.commit()
+                    registrar_auditoria(db, usuario_atual.id, "ALTERAR_SENHA_PROPRIA", "Usuario", usuario_atual.id)
+                    st.success("Senha atualizada com sucesso.")
+
+
+# =============================================================================
+# CONTROLE DE SESSÃO E SIDEBAR ESTRUTURADA
+# =============================================================================
+if "usuario_id" not in st.session_state:
+    tela_login()
+else:
+    usuario_logado = db.query(Usuario).filter(Usuario.id == st.session_state["usuario_id"]).first()
+    if not usuario_logado or not usuario_logado.ativo:
+        st.session_state.clear()
+        st.rerun()
+
+    if "pagina_ativa" not in st.session_state:
+        st.session_state["pagina_ativa"] = "Dashboard"
+
+    with st.sidebar:
+        # Marca ImobiCore AI
+        st.markdown(
+            f"""
+            <div style="display:flex; align-items:center; gap:10px; padding:4px 0 14px 0; border-bottom:1px solid {PALETTE['border']};">
+                <div style="width:34px; height:34px; border-radius:9px; background:linear-gradient(135deg, {PALETTE['accent']}, #4F46E5);
+                            color:#FFF; display:flex; align-items:center; justify-content:center; font-weight:700;">◈</div>
+                <div>
+                    <div style="font-weight:700; font-size:1.05rem; color:{PALETTE['text_primary']}; line-height:1.1;">ImobiCore AI</div>
+                    <div style="font-size:0.72rem; color:{PALETTE['text_secondary']};">Real Estate Intelligence</div>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        # Card do Usuário Conectado
+        iniciais = _iniciais_usuario(usuario_logado.nome)
+        st.markdown(
+            f"""
+            <div style="background:{PALETTE['bg_card']}; border:1px solid {PALETTE['border']}; border-radius:10px;
+                        padding:10px 12px; margin:14px 0; display:flex; align-items:center; gap:10px;">
+                <div style="width:36px; height:36px; border-radius:50%; background:{PALETTE['accent_soft']};
+                            color:{PALETTE['accent']}; display:flex; align-items:center; justify-content:center;
+                            font-weight:700; font-size:0.85rem; flex-shrink:0;">{iniciais}</div>
+                <div style="overflow:hidden;">
+                    <div style="font-weight:600; font-size:0.88rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                        {usuario_logado.nome}
+                    </div>
+                    <div style="font-size:0.72rem; color:{PALETTE['text_secondary']};">{usuario_logado.perfil}</div>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        # Indicadores Resumidos na Sidebar
+        leads_user = listar_leads_visiveis(db, usuario_logado)
+        quentes_user = sum(1 for l in leads_user if l.classificacao_atual == "LEAD QUENTE")
+        s1, s2 = st.columns(2)
+        s1.metric("Leads", len(leads_user))
+        s2.metric("Quentes", quentes_user)
+
+        st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
+
+        # Navegação Categorizada
+        st.caption("GESTÃO COMERCIAL")
+        itens_comercial = ["Dashboard", "Gestão de Leads (CRM)", "Carteira de Imóveis"]
+        if HAS_KANBAN:
+            itens_comercial.insert(1, "Funil Kanban")
+        if HAS_AGENDA:
+            itens_comercial.append("Agenda & Follow-up")
+
+        for item in itens_comercial:
+            ativo = st.session_state["pagina_ativa"] == item
+            if st.button(
+                item,
+                key=f"nav_{item}",
+                type="primary" if ativo else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state["pagina_ativa"] = item
+                st.rerun()
+
+        st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
+        st.caption("INTELIGÊNCIA")
+        for item in ["Simulador de IA", "Recomendações Inteligentes"]:
+            ativo = st.session_state["pagina_ativa"] == item
+            if st.button(
+                item,
+                key=f"nav_{item}",
+                type="primary" if ativo else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state["pagina_ativa"] = item
+                st.rerun()
+
+        st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
+        st.caption("ADMINISTRAÇÃO")
+        for item in ["Usuários e Corretores", "Auditoria e LGPD", "Configurações"]:
+            ativo = st.session_state["pagina_ativa"] == item
+            if st.button(
+                item,
+                key=f"nav_{item}",
+                type="primary" if ativo else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state["pagina_ativa"] = item
+                st.rerun()
+
+        st.divider()
+        if st.button("Encerrar Sessão", key="btn_logout", use_container_width=True):
+            registrar_auditoria(db, usuario_logado.id, "LOGOUT", "Usuario", usuario_logado.id)
+            st.session_state.clear()
+            st.rerun()
+
+    # Roteamento das Páginas
+    pagina = st.session_state["pagina_ativa"]
+    if pagina == "Dashboard":
+        render_dashboard_executivo(usuario_logado)
+    elif pagina == "Funil Kanban" and HAS_KANBAN:
+        render_funil_kanban(db, usuario_logado)
+    elif pagina == "Gestão de Leads (CRM)":
+        render_gestao_leads(db, usuario_logado)
+    elif pagina == "Carteira de Imóveis":
+        render_catalogo_imoveis(db, usuario_logado)
+    elif pagina == "Agenda & Follow-up" and HAS_AGENDA:
+        render_agenda_followup(db, usuario_logado)
+    elif pagina == "Simulador de IA":
+        render_simulador_ia()
+    elif pagina == "Recomendações Inteligentes":
+        render_recomendacoes_inteligentes(usuario_logado)
+    elif pagina == "Usuários e Corretores":
+        render_usuarios_corretores(usuario_logado)
+    elif pagina == "Auditoria e LGPD":
+        render_auditoria_lgpd(usuario_logado)
+    elif pagina == "Configurações":
+        render_configuracoes(usuario_logado)
