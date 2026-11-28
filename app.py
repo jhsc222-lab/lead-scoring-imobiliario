@@ -1,3 +1,4 @@
+Python
 from datetime import datetime, timedelta
 import pandas as pd
 import plotly.express as px
@@ -59,6 +60,26 @@ if "modo_privacidade" not in st.session_state:
 def _iniciais_usuario(nome: str) -> str:
     partes = [p[0].upper() for p in (nome or "U").split() if p]
     return "".join(partes[:2]) if partes else "U"
+
+
+def _alerta_saas(texto: str, tipo: str = "accent"):
+    cores = {
+        "accent": (PALETTE["accent"], PALETTE["accent_soft"]),
+        "warning": (PALETTE["warning"], PALETTE["warning_bg"]),
+        "danger": (PALETTE["danger"], PALETTE["danger_bg"]),
+        "success": (PALETTE["success"], PALETTE["success_bg"]),
+    }
+    borda, fundo = cores.get(tipo, cores["accent"])
+    st.markdown(
+        f"""
+        <div style="background:{fundo}; border:1px solid {borda}44; border-left:4px solid {borda};
+                    color:{PALETTE['text_primary']}; padding:0.85rem 1rem; border-radius:8px;
+                    font-size:0.9rem; line-height:1.45; margin-bottom:0.75rem;">
+            {texto}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 def tela_login():
@@ -431,7 +452,7 @@ def render_simulador_ia():
                 st.caption(resultado["justificativa"])
                 st.divider()
                 st.markdown("**Próxima Ação Comercial Recomendada**")
-                st.info(resultado["proxima_acao"])
+                _alerta_saas(resultado["proxima_acao"], tipo="accent")
 
             with st.container(border=True):
                 st.markdown("**Fatores Positivos**")
@@ -491,7 +512,7 @@ def render_usuarios_corretores(usuario_atual: Usuario):
     )
 
     if usuario_atual.perfil != "ADMINISTRADOR":
-        st.error("Acesso negado: área exclusiva do Administrador.")
+        _alerta_saas("Acesso negado: área exclusiva do Administrador.", tipo="danger")
         return
 
     tab_lista, tab_novo = st.tabs(["Equipe e Visitantes", "Novo Usuário"])
@@ -582,7 +603,7 @@ def render_auditoria_lgpd(usuario_atual: Usuario):
     )
 
     if usuario_atual.perfil != "ADMINISTRADOR":
-        st.error("Acesso negado: área exclusiva do Administrador.")
+        _alerta_saas("Acesso negado: área exclusiva do Administrador.", tipo="danger")
         return
 
     logs = db.query(HistoricoAtividade).order_by(HistoricoAtividade.criado_em.desc()).limit(100).all()
@@ -618,7 +639,7 @@ def render_configuracoes(usuario_atual: Usuario):
         categoria="Administração",
     )
     if usuario_atual.perfil != "ADMINISTRADOR":
-        st.error("Acesso negado: somente o Administrador pode alterar configurações do sistema.")
+        _alerta_saas("Acesso negado: somente o Administrador pode alterar configurações do sistema.", tipo="danger")
         return
 
     with st.container(border=True):
@@ -767,7 +788,10 @@ else:
             st.rerun()
 
     if eh_visitante:
-        st.info("Modo Visitante (Somente Leitura) — Você pode navegar pelos indicadores, consultar o catálogo e testar o Simulador de IA, sem permissão para alterar registros ou configurações do sistema.")
+        _alerta_saas(
+            "<strong>Modo Visitante (Somente Leitura)</strong> — Você pode navegar pelos indicadores, consultar o catálogo e testar o Simulador de IA, sem permissão para alterar registros ou configurações do sistema.",
+            tipo="accent",
+        )
 
     pagina = st.session_state["pagina_ativa"]
     if pagina == "Dashboard":
