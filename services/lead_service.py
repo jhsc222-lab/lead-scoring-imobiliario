@@ -6,17 +6,43 @@ from services.auth_service import registrar_auditoria
 from services.scoring_service import calcular_score_explicavel
 
 
-def _resolver_usuario(db: Session, usuario) -> Optional[Usuario]:
-    if usuario is None:
-        return None
-    if isinstance(usuario, int):
-        return db.query(Usuario).filter(Usuario.id == usuario).first()
-    return usuario
+def _resolver_usuario_e_dados(db: Session, arg2, arg3=None):
+    """
+    Suporta chamadas tanto como:
+      criar_lead(db, usuario, dados)
+    quanto como:
+      criar_lead(db, dados, usuario_id)
+    """
+    dados = {}
+    usuario_ref = None
+
+    if isinstance(arg2, dict):
+        dados = arg2
+        usuario_ref = arg3
+    elif isinstance(arg3, dict):
+        usuario_ref = arg2
+        dados = arg3
+    else:
+        usuario_ref = arg2
+
+    user_obj = None
+    usuario_id = None
+
+    if isinstance(usuario_ref, Usuario):
+        user_obj = usuario_ref
+        usuario_id = usuario_ref.id
+    elif isinstance(usuario_ref, int):
+        usuario_id = usuario_ref
+        user_obj = db.query(Usuario).filter(Usuario.id == usuario_ref).first()
+
+    return user_obj, usuario_id, dados
 
 
-def _garantir_permissao_escrita(db: Session, usuario):
-    """Bloqueia qualquer operação de escrita para contas VISITANTE (aceita objeto Usuario ou int ID)."""
-    user_obj = _resolver_usuario(db, usuario)
+def _garantir_permissao_escrita(db: Session, arg2, arg3=None):
+    """Bloqueia qualquer operação de escrita para contas VISITANTE."""
+    user_obj, usuario_id, _ = _resolver_usuario_e_dados(db, arg2, arg3)
+    if not user_obj and isinstance(usuario_id, int):
+        user_obj = db.query(Usuario).filter(Usuario.id == usuario_id).first()
     if user_obj and getattr(user_obj, "perfil", None) == "VISITANTE":
         raise PermissionError("Perfil Visitante possui acesso somente leitura e não pode alterar registros.")
 
@@ -27,7 +53,9 @@ def listar_leads_visiveis(db: Session, usuario) -> List[Lead]:
     - ADMINISTRADOR, GESTOR e VISITANTE (somente leitura): visualizam toda a carteira.
     - CORRETOR: visualiza apenas os leads atribuídos a ele.
     """
-    user_obj = _resolver_usuario(db, usuario)
+    user_obj = usuario if isinstance(usuario, Usuario) else (
+        db.query(Usuario).filter(Usuario.id == usuario).first() if isinstance(usuario, int) else None
+    )
     if not user_obj:
         return []
 
@@ -112,11 +140,10 @@ def recalcular_e_salvar_score(db: Session, lead: Lead, usuario_id: Optional[int]
     return resultado
 
 
-def criar_lead(db: Session, usuario, dados: Dict) -> Lead:
+def criar_lead(db: Session, arg2, arg3=None) -> Lead:
     """Cadastra um novo lead, calcula o Score IA inicial e registra auditoria."""
-    _garantir_permissao_escrita(db, usuario)
-    user_obj = _resolver_usuario(db, usuario)
-    usuario_id = user_obj.id if user_obj else (usuario if isinstance(usuario, int) else None)
+    _garantir_permissao_escrita(db, arg2, arg3)
+    user_obj, usuario_id, dados = _resolver_usuario_e_dados(db, arg2, arg3)
     perfil_usuario = getattr(user_obj, "perfil", None)
 
     corretor_id = dados.get("corretor_id")
@@ -127,19 +154,19 @@ def criar_lead(db: Session, usuario, dados: Dict) -> Lead:
 
     campos_validos = {c.name for c in Lead.__table__.columns}
     atributos = {
-        "nome_completo": dados["nome_completo"].strip(),
+        "nome_completo": str(dados.get("nome_completo", "")).strip(),
         "email": (dados.get("email") or "").strip().lower() or None,
         "telefone": (dados.get("telefone") or "").strip() or None,
         "canal_origem": dados.get("canal_origem", "Site Próprio"),
         "finalidade": dados.get("finalidade", "Compra - Moradia"),
         "tipo_imovel": dados.get("tipo_imovel", "Apartamento"),
         "bairro_interesse": (dados.get("bairro_interesse") or "").strip() or None,
-        "renda_mensal": float(dados.get("renda_mensal", 0.0)),
-        "valor_orcamento": float(dados.get("valor_orcamento", 0.0)),
+        "renda_mensal": float(dados.get("renda_mensal", 0.0) or 0.0),
+        "valor_orcamento": float(dados.get("valor_orcamento", 0.0) or 0.0),
         "forma_pagamento": dados.get("forma_pagamento", "Financiamento Bancário"),
-        "tempo_resposta_min": int(dados.get("tempo_resposta_min", 15)),
-        "mensagens_trocadas": int(dados.get("mensagens_trocadas", 1)),
-        "dias_no_funil": int(dados.get("dias_no_funil", 1)),
+        "tempo_resposta_min": int(dados.get("tempo_resposta_min", 15) or 15),
+        "mensagens_trocadas": int(dados.get("mensagens_trocadas", 1) or 1),
+        "dias_no_funil": int(dados.get("dias_no_funil", 1) or 1),
         "urgencia": dados.get("urgencia", "Média (1 a 3 meses)"),
         "visita_realizada": bool(dados.get("visita_realizada", False)),
         "simulacao_credito": bool(dados.get("simulacao_credito", False)),
@@ -181,8 +208,10 @@ def registrar_nova_interacao(
     novo_status: Optional[str] = None,
 ) -> Optional[Lead]:
     """Registra nova interação comercial, atualiza métricas do lead e recalcula o Score IA."""
-    _garantir_permissao_escrita(db, usuario)
-    user_obj = _resolver_usuario(db, usuario)
+    _garantir_permissao_escrita(db, usuario, None)
+    user_obj = usuario if isinstance(usuario, Usuario) else (
+        db.query(Usuario).filter(Usuario.id == usuario).first() if isinstance(usuario, int) else None
+    )
     usuario_id = user_obj.id if user_obj else (usuario if isinstance(usuario, int) else None)
 
     lead = obter_lead_por_id(db, lead_id)
