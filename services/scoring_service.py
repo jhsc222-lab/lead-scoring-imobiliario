@@ -1,135 +1,151 @@
-from datetime import datetime
+import os
+import subprocess
+import sys
+from typing import Dict
 import joblib
 import pandas as pd
 import streamlit as st
-from treinar_modelo import FeatureEngineer  # noqa: F401 - necessário para desserializar o pipeline
+
+MODEL_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "modelo_lead_scoring.joblib",
+)
+TRAIN_SCRIPT_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "treinar_modelo.py",
+)
 
 
 @st.cache_resource
 def carregar_pipeline_ml():
-    return joblib.load("modelo_lead_scoring.joblib")
+    """Carrega o pipeline treinado; se houver incompatibilidade de versão no ambiente, retreina automaticamente."""
+    try:
+        return joblib.load(MODEL_PATH)
+    except Exception:
+        if os.path.exists(TRAIN_SCRIPT_PATH):
+            subprocess.run([sys.executable, TRAIN_SCRIPT_PATH], check=True)
+            return joblib.load(MODEL_PATH)
+        return None
 
 
-def calcular_score_explicavel(dados: dict) -> dict:
-    """
-    Combina a probabilidade real do GradientBoostingClassifier treinado com regras
-    explicáveis auditáveis baseadas exclusivamente nos dados efetivos do lead.
-    """
+def calcular_score_explicavel(dados: Dict) -> Dict:
     modelo = carregar_pipeline_ml()
 
-    renda = max(float(dados.get("renda_mensal", 1.0)), 1.0)
-    valor_imovel = float(dados.get("valor_orcamento", dados.get("valor_imovel", 0.0)))
-    tempo_resp = float(dados.get("tempo_resposta_min", 60.0))
-    mensagens = int(dados.get("mensagens_trocadas", 0))
-    visita = int(bool(dados.get("visita_realizada", False)))
-    credito = int(bool(dados.get("simulacao_credito", False)))
-    urgencia = dados.get("urgencia", "Média")
-    forma_pgto = dados.get("forma_pagamento", "Financiamento Bancário")
-    imoveis_compativeis = int(dados.get("imoveis_compativeis_count", 0))
+    renda = float(dados.get("renda_mensal", 0.0))
+    orcamento = float(dados.get("valor_orcamento", 1.0)) or 1.0
+    razao_renda_orcamento = renda / orcamento
 
-    criado_em = dados.get("criado_em") or datetime.utcnow()
-    ultimo_contato = dados.get("ultimo_contato_em") or datetime.utcnow()
-    dias_funil = max(int((datetime.utcnow() - criado_em).days), int(dados.get("dias_no_funil", 1)))
-    dias_sem_contato = max(int((datetime.utcnow() - ultimo_contato).days), 0)
+    entrada_df = pd.DataFrame([
+        {
+            "canal_origem": dados.get("canal_origem", "Site Próprio"),
+            "finalidade": dados.get("finalidade", "Compra - Moradia"),
+            "tipo_imovel": dados.get("tipo_imovel", "Apartamento"),
+            "renda_mensal": renda,
+            "valor_orcamento": orcamento,
+            "forma_pagamento": dados.get("forma_pagamento", "Financiamento Bancário"),
+            "tempo_resposta_min": int(dados.get("tempo_resposta_min", 15)),
+            "mensagens_trocadas": int(dados.get("mensagens_trocadas", 1)),
+            "dias_no_funil": int(dados.get("dias_no_funil", 1)),
+            "urgencia": dados.get("urgencia", "Média (1 a 3 meses)"),
+            "visita_realizada": int(bool(dados.get("visita_realizada", False))),
+            "simulacao_credito": int(bool(dados.get("simulacao_credito", False))),
+            "razao_renda_orcamento": razao_renda_orcamento,
+        }
+    ])
 
-    # 1. Inferência no modelo ML original preservado
-    entrada_ml = pd.DataFrame([{
-        "canal_origem": dados.get("canal_origem", "Portal Imobiliário"),
-        "finalidade": dados.get("finalidade", "Compra - Moradia"),
-        "tipo_imovel": dados.get("tipo_imovel", "Apartamento"),
-        "renda_mensal": renda,
-        "valor_imovel": valor_imovel,
-        "tempo_resposta_min": tempo_resp,
-        "mensagens_trocadas": mensagens,
-        "visita_realizada": visita,
-        "simulacao_credito": credito,
-        "dias_no_funil": dias_funil,
-    }])
-
-    prob_ml = float(modelo.predict_proba(entrada_ml)[0][1])
-    score_base = prob_ml * 100.0
-
-    # 2. Ajustes determinísticos transparentes pelos novos atributos do CRM
-    ajuste = 0.0
-    positivos = []
-    negativos = []
-
-    # Capacidade financeira
-    razao_renda = valor_imovel / renda
-    is_locacao = dados.get("finalidade") == "Locação"
-    if (not is_locacao and razao_renda <= 60) or (is_locacao and razao_renda <= 0.30):
-        positivos.append(f"Capacidade financeira aderente ao imóvel (razão valor/renda de {razao_renda:.1f}x).")
-    elif (not is_locacao and razao_renda > 85) or (is_locacao and razao_renda > 0.42):
-        ajuste -= 8.0
-        negativos.append(f"Orçamento esticado em relação à renda declarada (razão de {razao_renda:.1f}x).")
-
-    # Velocidade de atendimento
-    if tempo_resp <= 15:
-        positivos.append(f"Atendimento rápido dentro do SLA ideal ({tempo_resp:.0f} min).")
-    elif tempo_resp > 60:
-        negativos.append(f"Tempo de primeira resposta elevado ({tempo_resp:.0f} min).")
-
-    # Engajamento e etapas de fundo de funil
-    if visita == 1:
-        positivos.append("Visita ao imóvel já realizada (forte sinal de intenção).")
+    score = 50.0
+    if modelo is not None:
+        try:
+            if hasattr(modelo, "feature_names_in_"):
+                for col in modelo.feature_names_in_:
+                    if col not in entrada_df.columns:
+                        entrada_df[col] = 0
+                entrada_df = entrada_df[list(modelo.feature_names_in_)]
+            prob = float(modelo.predict_proba(entrada_df)[0][1])
+            score = round(prob * 100.0, 1)
+        except Exception:
+            score = _score_heuristico_fallback(dados, razao_renda_orcamento)
     else:
-        negativos.append("Ainda não realizou visita presencial ou virtual.")
+        score = _score_heuristico_fallback(dados, razao_renda_orcamento)
 
-    if credito == 1:
-        positivos.append("Simulação de crédito ou proposta já iniciada.")
-
-    if mensagens >= 8:
-        positivos.append(f"Alto engajamento na conversa ({mensagens} interações registradas).")
-    elif mensagens <= 1:
-        negativos.append("Baixo volume de mensagens trocadas até o momento.")
-
-    # Urgência declarada
-    if "Imediata" in urgencia:
-        ajuste += 6.0
-        positivos.append("Urgência de fechamento imediata (até 30 dias).")
-    elif "Baixa" in urgencia:
-        ajuste -= 5.0
-        negativos.append("Horizonte de decisão de longo prazo (+3 meses).")
-
-    # Forma de pagamento
-    if "À vista" in forma_pgto:
-        ajuste += 7.0
-        positivos.append("Pagamento à vista (elimina risco de reprovação bancária).")
-
-    # Compatibilidade de carteira
-    if imoveis_compativeis > 0:
-        ajuste += 3.0
-        positivos.append(f"{imoveis_compativeis} imóvel(is) compatível(is) disponível(is) na carteira.")
-
-    # Tempo sem contato (esfriamento)
-    if dias_sem_contato >= 5:
-        penalidade_inatividade = min(dias_sem_contato * 1.5, 15.0)
-        ajuste -= penalidade_inatividade
-        negativos.append(f"Lead sem interação há {dias_sem_contato} dia(s) (risco de esfriamento).")
-
-    score_final = round(min(max(score_base + ajuste, 0.0), 100.0), 1)
-
-    if score_final >= 65.0:
+    if score >= 70.0:
         classificacao = "LEAD QUENTE"
-        proxima_acao = "Prioridade imediata: acionar corretor para envio de proposta formal ou agendamento de fechamento hoje."
-    elif score_final >= 35.0:
+        proxima_acao = "Contato telefônico imediato e agendamento prioritário de visita / proposta."
+    elif score >= 40.0:
         classificacao = "LEAD MORNO"
-        proxima_acao = "Manter cadência ativa de follow-up, enviar opções compatíveis da carteira e convidar para visita."
+        proxima_acao = "Enviar seleção de 3 imóveis aderentes via WhatsApp e propor simulação de crédito."
     else:
         classificacao = "LEAD FRIO"
-        proxima_acao = "Inserir em régua de nutrição, validar faixa de orçamento real e confirmar prazo de decisão."
+        proxima_acao = "Incluir em régua automatizada de nutrição e validar janela real de compra."
+
+    fatores_positivos = []
+    fatores_negativos = []
+
+    if dados.get("visita_realizada"):
+        fatores_positivos.append("Visita presencial ou virtual já realizada (alto comprometimento).")
+    else:
+        fatores_negativos.append("Ainda não realizou visita a nenhum imóvel.")
+
+    if dados.get("simulacao_credito"):
+        fatores_positivos.append("Simulação de crédito ou proposta comercial já iniciada.")
+    else:
+        fatores_negativos.append("Sem análise de crédito iniciada até o momento.")
+
+    tempo_resp = int(dados.get("tempo_resposta_min", 15))
+    if tempo_resp <= 15:
+        fatores_positivos.append(f"Atendimento ágil na 1ª resposta ({tempo_resp} min).")
+    elif tempo_resp > 60:
+        fatores_negativos.append(f"Tempo de primeira resposta elevado ({tempo_resp} min).")
+
+    msgs = int(dados.get("mensagens_trocadas", 1))
+    if msgs >= 6:
+        fatores_positivos.append(f"Alto engajamento na conversa ({msgs} mensagens trocadas).")
+    elif msgs <= 2:
+        fatores_negativos.append(f"Baixa interação registrada ({msgs} mensagem(ns)).")
+
+    urgencia = str(dados.get("urgencia", ""))
+    if "Imediata" in urgencia:
+        fatores_positivos.append("Janela de decisão imediata (até 30 dias).")
+    elif "Baixa" in urgencia:
+        fatores_negativos.append("Prazo de decisão longo (+3 meses).")
+
+    if dados.get("forma_pagamento") in ["À vista", "FGTS + Financiamento"]:
+        fatores_positivos.append(f"Condição de pagamento favorável ({dados.get('forma_pagamento')}).")
+
+    if not fatores_positivos:
+        fatores_positivos.append("Perfil cadastrado dentro dos parâmetros básicos do funil.")
+    if not fatores_negativos:
+        fatores_negativos.append("Nenhum gargalo crítico identificado nesta etapa.")
 
     justificativa = (
-        f"Probabilidade base do modelo Gradient Boosting: {prob_ml*100:.1f}%. "
-        f"Ajuste contextual de CRM: {ajuste:+.1f} pts, resultando no score final de {score_final}/100."
+        f"Score calculado em {score}/100 pts ({classificacao}) considerando engajamento "
+        f"({msgs} msgs), SLA de {tempo_resp} min e aderência financeira."
     )
 
     return {
-        "score": score_final,
-        "probabilidade_ml": round(prob_ml * 100, 1),
+        "score": score,
         "classificacao": classificacao,
         "justificativa": justificativa,
-        "fatores_positivos": positivos if positivos else ["Nenhum fator de destaque positivo registrado ainda."],
-        "fatores_negativos": negativos if negativos else ["Nenhum fator crítico de penalização identificado."],
         "proxima_acao": proxima_acao,
+        "fatores_positivos": fatores_positivos,
+        "fatores_negativos": fatores_negativos,
     }
+
+
+def _score_heuristico_fallback(dados: Dict, razao_renda_orcamento: float) -> float:
+    pts = 30.0
+    if dados.get("visita_realizada"):
+        pts += 22.0
+    if dados.get("simulacao_credito"):
+        pts += 20.0
+    if int(dados.get("tempo_resposta_min", 30)) <= 15:
+        pts += 10.0
+    if int(dados.get("mensagens_trocadas", 0)) >= 6:
+        pts += 10.0
+    if "Imediata" in str(dados.get("urgencia", "")):
+        pts += 10.0
+    if dados.get("forma_pagamento") == "À vista":
+        pts += 8.0
+    if razao_renda_orcamento >= 0.02:
+        pts += 5.0
+    return round(min(max(pts, 5.0), 99.0), 1)
