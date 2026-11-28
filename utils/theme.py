@@ -223,10 +223,72 @@ def render_page_header(titulo: str, subtitulo: str, categoria: str = ""):
         unsafe_allow_html=True,
     )
 
-
 def render_kpi_card(titulo: str, valor: str, descricao: str, delta: str = "", cor_delta: str = "neutral"):
     cores = {
         "positive": (PALETTE["success"], PALETTE["success_bg"]),
         "warning": (PALETTE["warning"], PALETTE["warning_bg"]),
         "danger": (PALETTE["danger"], PALETTE["danger_bg"]),
-        "neutral": (PALETTE
+        "neutral": (PALETTE["accent"], PALETTE["accent_soft"]),
+    }
+    fg, bg = cores.get(cor_delta, cores["neutral"])
+    delta_html = (
+        f"<div style='margin-bottom:0.55rem;'>"
+        f"<span style='display:inline-block; background:{bg}; color:{fg}; border:1px solid {fg}33; "
+        f"padding:3px 10px; border-radius:999px; font-size:0.72rem; font-weight:600; white-space:nowrap;'>"
+        f"{delta}</span></div>"
+        if delta else ""
+    )
+    st.markdown(
+        f"""
+        <div style="background:{PALETTE['bg_card']}; border:1px solid {PALETTE['border']};
+                    border-radius:12px; padding:1.2rem; height:100%; margin-bottom:0.75rem; box-sizing:border-box; overflow:hidden;">
+            {delta_html}
+            <div style="font-size:0.84rem; font-weight:500; color:{PALETTE['text_secondary']}; margin-bottom:0.35rem; line-height:1.3;">
+                {titulo}
+            </div>
+            <div style="font-size:1.75rem; font-weight:700; color:{PALETTE['text_primary']}; letter-spacing:-0.02em; margin-bottom:0.4rem; line-height:1.15;">
+                {valor}
+            </div>
+            <div style="font-size:0.79rem; color:{PALETTE['text_secondary']}; line-height:1.35;">
+                {descricao}
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def badge_html(texto: str, tipo: str = "neutral") -> str:
+    mapa = {
+        "quente": (PALETTE["danger"], PALETTE["danger_bg"]),
+        "morno": (PALETTE["warning"], PALETTE["warning_bg"]),
+        "frio": ("#60A5FA", "rgba(96, 165, 250, 0.14)"),
+        "ativo": (PALETTE["success"], PALETTE["success_bg"]),
+        "convertido": (PALETTE["success"], PALETTE["success_bg"]),
+        "inativo": (PALETTE["text_secondary"], PALETTE["bg_secondary"]),
+        "perdido": (PALETTE["danger"], PALETTE["danger_bg"]),
+        "accent": (PALETTE["accent"], PALETTE["accent_soft"]),
+    }
+    fg, bg = mapa.get(tipo.lower(), (PALETTE["text_secondary"], PALETTE["bg_secondary"]))
+    return (
+        f"<span style='display:inline-block; background:{bg}; color:{fg}; "
+        f"border:1px solid {fg}33; padding:3px 10px; border-radius:999px; "
+        f"font-size:0.75rem; font-weight:600; white-space:nowrap;'>{texto}</span>"
+    )
+
+
+def render_empty_state(titulo: str, descricao: str):
+    st.markdown(
+        f"""
+        <div style="background:{PALETTE['bg_card']}; border:1px dashed {PALETTE['border']};
+                    border-radius:12px; padding:2.5rem 1.5rem; text-align:center; margin:1rem 0;">
+            <div style="font-size:1.05rem; font-weight:600; color:{PALETTE['text_primary']}; margin-bottom:6px;">
+                {titulo}
+            </div>
+            <div style="font-size:0.88rem; color:{PALETTE['text_secondary']}; max-width:480px; margin:0 auto;">
+                {descricao}
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
