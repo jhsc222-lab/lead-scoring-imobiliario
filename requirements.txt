@@ -1,10 +1,7 @@
+streamlit
 pandas
 numpy
 scikit-learn
 joblib
-streamlit
 sqlalchemy
-psycopg2-binary
 plotly
-openpyxl
-fpdf2
