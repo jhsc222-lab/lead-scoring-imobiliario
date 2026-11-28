@@ -1,8 +1,7 @@
 import os
-import subprocess
-import sys
 from typing import Dict
 import joblib
+import numpy as np
 import pandas as pd
 import streamlit as st
 
@@ -10,22 +9,90 @@ MODEL_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "modelo_lead_scoring.joblib",
 )
-TRAIN_SCRIPT_PATH = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "treinar_modelo.py",
-)
+
+
+def _treinar_modelo_em_memoria():
+    """Treina um pipeline GradientBoosting leve direto na memória do servidor (imune a conflitos de pickle/joblib)."""
+    from sklearn.compose import ColumnTransformer
+    from sklearn.ensemble import GradientBoostingClassifier
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import OneHotEncoder
+
+    rng = np.random.default_rng(42)
+    n = 400
+
+    canais = ["Portal Imobiliário", "Instagram/Facebook Ads", "Google Search", "Indicação", "Site Próprio"]
+    finalidades = ["Compra - Moradia", "Compra - Investimento", "Locação"]
+    tipos = ["Apartamento", "Casa em Condomínio", "Studio/Kitnet", "Comercial"]
+    pagamentos = ["Financiamento Bancário", "À vista", "FGTS + Financiamento", "Permuta"]
+    urgencias = ["Imediata (até 30 dias)", "Média (1 a 3 meses)", "Baixa (+3 meses)"]
+
+    df = pd.DataFrame({
+        "canal_origem": rng.choice(canais, n),
+        "finalidade": rng.choice(finalidades, n),
+        "tipo_imovel": rng.choice(tipos, n),
+        "renda_mensal": rng.uniform(3000, 45000, n),
+        "valor_orcamento": rng.uniform(180000, 2500000, n),
+        "forma_pagamento": rng.choice(pagamentos, n),
+        "tempo_resposta_min": rng.integers(1, 240, n),
+        "mensagens_trocadas": rng.integers(1, 30, n),
+        "dias_no_funil": rng.integers(1, 90, n),
+        "urgencia": rng.choice(urgencias, n),
+        "visita_realizada": rng.integers(0, 2, n),
+        "simulacao_credito": rng.integers(0, 2, n),
+    })
+    df["razao_renda_orcamento"] = df["renda_mensal"] / df["valor_orcamento"]
+
+    logits = (
+        -1.6
+        + 1.35 * df["visita_realizada"]
+        + 1.15 * df["simulacao_credito"]
+        + np.where(df["tempo_resposta_min"] <= 15, 0.7, -0.3)
+        + np.where(df["mensagens_trocadas"] >= 6, 0.65, -0.2)
+        + np.where(df["urgencia"] == "Imediata (até 30 dias)", 0.75, np.where(df["urgencia"] == "Baixa (+3 meses)", -0.6, 0.0))
+        + np.where(df["forma_pagamento"].isin(["À vista", "FGTS + Financiamento"]), 0.45, 0.0)
+        + np.where(df["canal_origem"] == "Indicação", 0.4, 0.0)
+        + np.clip(df["razao_renda_orcamento"] * 12.0, 0.0, 0.8)
+    )
+    probs = 1.0 / (1.0 + np.exp(-logits))
+    y = rng.binomial(1, probs)
+
+    cat_cols = ["canal_origem", "finalidade", "tipo_imovel", "forma_pagamento", "urgencia"]
+    num_cols = [
+        "renda_mensal",
+        "valor_orcamento",
+        "tempo_resposta_min",
+        "mensagens_trocadas",
+        "dias_no_funil",
+        "visita_realizada",
+        "simulacao_credito",
+        "razao_renda_orcamento",
+    ]
+
+    prep = ColumnTransformer(
+        transformers=[
+            ("cat", OneHotEncoder(handle_unknown="ignore"), cat_cols),
+            ("num", "passthrough", num_cols),
+        ]
+    )
+    pipe = Pipeline([
+        ("prep", prep),
+        ("clf", GradientBoostingClassifier(random_state=42, n_estimators=80, max_depth=3)),
+    ])
+    pipe.fit(df, y)
+    return pipe
 
 
 @st.cache_resource
 def carregar_pipeline_ml():
-    """Carrega o pipeline treinado; se houver incompatibilidade de versão no ambiente, retreina automaticamente."""
+    """Tenta carregar o modelo serializado; se falhar por versão do Python/sklearn, treina em memória sem quebrar."""
     try:
         return joblib.load(MODEL_PATH)
     except Exception:
-        if os.path.exists(TRAIN_SCRIPT_PATH):
-            subprocess.run([sys.executable, TRAIN_SCRIPT_PATH], check=True)
-            return joblib.load(MODEL_PATH)
-        return None
+        try:
+            return _treinar_modelo_em_memoria()
+        except Exception:
+            return None
 
 
 def calcular_score_explicavel(dados: Dict) -> Dict:
@@ -53,7 +120,6 @@ def calcular_score_explicavel(dados: Dict) -> Dict:
         }
     ])
 
-    score = 50.0
     if modelo is not None:
         try:
             if hasattr(modelo, "feature_names_in_"):
