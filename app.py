@@ -3,7 +3,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 from database.connection import Base, engine, get_db
-from database.models import Corretor, HistoricoAtividade, Imovel, Lead, Usuario
+from database.models import Corretor, HistoricoAtividade, Lead, Usuario
 from modules.imoveis_view import render_catalogo_imoveis
 from modules.leads_view import render_gestao_leads
 from services.auth_service import (
@@ -20,12 +20,12 @@ from utils.theme import (
     PALETTE,
     aplicar_tema_saas,
     badge_html,
+    mascarar_email,
     render_empty_state,
     render_kpi_card,
     render_page_header,
 )
 
-# Importações opcionais dos módulos já criados na sua pasta modules/
 try:
     from modules.kanban_view import render_funil_kanban
     HAS_KANBAN = True
@@ -50,6 +50,9 @@ db = get_db()
 inicializar_admin_padrao(db)
 aplicar_tema_saas()
 
+if "modo_privacidade" not in st.session_state:
+    st.session_state["modo_privacidade"] = True
+
 
 def _iniciais_usuario(nome: str) -> str:
     partes = [p[0].upper() for p in (nome or "U").split() if p]
@@ -57,7 +60,51 @@ def _iniciais_usuario(nome: str) -> str:
 
 
 def tela_login():
-   with aba_recuperar:
+    st.markdown("<div style='height: 4vh;'></div>", unsafe_allow_html=True)
+    _, col_centro, _ = st.columns([1, 1.35, 1])
+
+    with col_centro:
+        st.markdown(
+            f"""
+            <div style="text-align:center; margin-bottom:1.75rem;">
+                <div style="display:inline-flex; align-items:center; justify-content:center;
+                            width:48px; height:48px; border-radius:12px;
+                            background:linear-gradient(135deg, {PALETTE['accent']}, #4F46E5);
+                            color:#FFF; font-weight:700; font-size:1.3rem; margin-bottom:0.8rem;">
+                    ◈
+                </div>
+                <div style="font-size:1.65rem; font-weight:700; color:{PALETTE['text_primary']}; letter-spacing:-0.02em;">
+                    ImobiCore AI
+                </div>
+                <div style="font-size:0.9rem; color:{PALETTE['text_secondary']}; margin-top:4px;">
+                    Acesso Restrito · Plataforma de Inteligência Imobiliária
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        aba_login, aba_recuperar = st.tabs(["Acesso ao Sistema", "Recuperar Senha"])
+
+        with aba_login:
+            with st.form("form_login"):
+                email = st.text_input("E-mail corporativo", placeholder="Digite seu e-mail")
+                senha = st.text_input("Senha", type="password", placeholder="Digite sua senha")
+                st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
+                entrar = st.form_submit_button("Entrar na Plataforma", type="primary", use_container_width=True)
+
+                if entrar:
+                    with st.spinner("Autenticando..."):
+                        user = autenticar_usuario(db, email, senha)
+                    if user:
+                        st.session_state["usuario_id"] = user.id
+                        st.session_state["usuario_nome"] = user.nome
+                        st.session_state["usuario_perfil"] = user.perfil
+                        st.rerun()
+                    else:
+                        st.error("Credenciais inválidas ou conta inativa.")
+
+        with aba_recuperar:
             st.markdown("Solicite um código de verificação para redefinição de senha.")
             email_rec = st.text_input("E-mail cadastrado", key="email_rec")
             if st.button("Solicitar Código", use_container_width=True):
@@ -80,6 +127,7 @@ def tela_login():
                     else:
                         st.error("Código inválido ou expirado.")
 
+
 def render_dashboard_executivo(usuario_logado: Usuario):
     render_page_header(
         "Dashboard Executivo",
@@ -91,7 +139,6 @@ def render_dashboard_executivo(usuario_logado: Usuario):
     corretores = db.query(Corretor).all()
     mapa_corretores = {c.id: c.usuario.nome for c in corretores if c.usuario}
 
-    # Barra de Filtros Globais do Dashboard
     with st.container(border=True):
         f1, f2, f3, f4 = st.columns(4)
         periodo = f1.selectbox("Período", ["Todo o histórico", "Últimos 7 dias", "Últimos 30 dias", "Últimos 90 dias"])
@@ -105,7 +152,6 @@ def render_dashboard_executivo(usuario_logado: Usuario):
             disabled=(usuario_logado.perfil == "CORRETOR"),
         )
 
-    # Aplicação dos filtros reais
     leads_f = leads
     if periodo != "Todo o histórico":
         dias_map = {"Últimos 7 dias": 7, "Últimos 30 dias": 30, "Últimos 90 dias": 90}
@@ -128,7 +174,6 @@ def render_dashboard_executivo(usuario_logado: Usuario):
     sla_medio = (sum(l.tempo_resposta_min or 0 for l in leads_f) / total) if total > 0 else 0.0
     pipeline_valor = sum(l.valor_orcamento or 0 for l in leads_f if l.status_comercial not in ["Convertido", "Perdido"])
 
-    # Grade de KPI Cards (Linha 1)
     k1, k2, k3, k4 = st.columns(4)
     with k1:
         render_kpi_card("Total de Leads", f"{total}", "Base filtrada ativa no CRM", delta="Base Real", cor_delta="neutral")
@@ -241,7 +286,7 @@ def render_dashboard_executivo(usuario_logado: Usuario):
 def render_simulador_ia():
     render_page_header(
         "Simulador de Lead Scoring (IA)",
-        "Avalie cenários em tempo real com o modelo Gradient Boosting e inspeccione os fatores determinantes.",
+        "Avalie cenários em tempo real com o modelo Gradient Boosting e inspecione os fatores determinantes.",
         categoria="Inteligência Artificial",
     )
 
@@ -384,7 +429,7 @@ def render_usuarios_corretores(usuario_atual: Usuario):
                                     font-weight:700; font-size:0.85rem;">{iniciais}</div>
                         <div>
                             <div style="font-weight:600;">{u.nome}</div>
-                            <div style="font-size:0.82rem; color:{PALETTE['text_secondary']};">{u.email}</div>
+                            <div style="font-size:0.82rem; color:{PALETTE['text_secondary']};">{mascarar_email(u.email)}</div>
                         </div>
                     </div>
                     """,
@@ -451,7 +496,7 @@ def render_usuarios_corretores(usuario_atual: Usuario):
 def render_auditoria_lgpd(usuario_atual: Usuario):
     render_page_header(
         "Auditoria e Conformidade LGPD",
-        "Trilha imutável de operações críticas, controle de retenção e governança de dados.",
+        "Trilha imutável de operações críticas, criptografia PBKDF2 e mascaramento de dados.",
         categoria="Administração",
     )
 
@@ -487,28 +532,36 @@ def render_auditoria_lgpd(usuario_atual: Usuario):
 
 def render_configuracoes(usuario_atual: Usuario):
     render_page_header(
-        "Configurações da Conta e Sistema",
-        "Alteração de senha pessoal e parâmetros da instância ImobiCore AI.",
+        "Configurações da Conta e Segurança",
+        "Defina seu e-mail e senha exclusivos para apresentação e operação.",
         categoria="Administração",
     )
     with st.container(border=True):
-        st.subheader("Alterar Minha Senha")
-        with st.form("form_trocar_senha_propria"):
+        st.subheader("Atualizar Credenciais de Acesso")
+        with st.form("form_trocar_credenciais"):
+            novo_email = st.text_input("E-mail de Acesso", value=usuario_atual.email)
             nova_s = st.text_input("Nova Senha (mínimo 6 caracteres)", type="password")
             conf_s = st.text_input("Confirmar Nova Senha", type="password")
-            if st.form_submit_button("Atualizar Senha", type="primary"):
-                if len(nova_s) < 6 or nova_s != conf_s:
+            if st.form_submit_button("Salvar Novas Credenciais", type="primary"):
+                if not novo_email.strip() or "@" not in novo_email:
+                    st.error("Informe um e-mail válido.")
+                elif len(nova_s) < 6 or nova_s != conf_s:
                     st.error("As senhas não conferem ou possuem menos de 6 caracteres.")
                 else:
+                    usuario_atual.email = novo_email.strip().lower()
                     usuario_atual.senha_hash = gerar_hash_senha(nova_s)
                     db.commit()
-                    registrar_auditoria(db, usuario_atual.id, "ALTERAR_SENHA_PROPRIA", "Usuario", usuario_atual.id)
-                    st.success("Senha atualizada com sucesso.")
+                    registrar_auditoria(
+                        db,
+                        usuario_atual.id,
+                        "ATUALIZAR_CREDENCIAIS",
+                        "Usuario",
+                        usuario_atual.id,
+                        f"E-mail atualizado ({mascarar_email(usuario_atual.email, forcar=True)})",
+                    )
+                    st.success("E-mail e senha atualizados com criptografia PBKDF2!")
 
 
-# =============================================================================
-# CONTROLE DE SESSÃO E SIDEBAR ESTRUTURADA
-# =============================================================================
 if "usuario_id" not in st.session_state:
     tela_login()
 else:
@@ -521,7 +574,6 @@ else:
         st.session_state["pagina_ativa"] = "Dashboard"
 
     with st.sidebar:
-        # Marca ImobiCore AI
         st.markdown(
             f"""
             <div style="display:flex; align-items:center; gap:10px; padding:4px 0 14px 0; border-bottom:1px solid {PALETTE['border']};">
@@ -536,7 +588,6 @@ else:
             unsafe_allow_html=True,
         )
 
-        # Card do Usuário Conectado
         iniciais = _iniciais_usuario(usuario_logado.nome)
         st.markdown(
             f"""
@@ -549,14 +600,21 @@ else:
                     <div style="font-weight:600; font-size:0.88rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
                         {usuario_logado.nome}
                     </div>
-                    <div style="font-size:0.72rem; color:{PALETTE['text_secondary']};">{usuario_logado.perfil}</div>
+                    <div style="font-size:0.72rem; color:{PALETTE['text_secondary']};">
+                        {mascarar_email(usuario_logado.email)} · {usuario_logado.perfil}
+                    </div>
                 </div>
             </div>
             """,
             unsafe_allow_html=True,
         )
 
-        # Indicadores Resumidos na Sidebar
+        st.session_state["modo_privacidade"] = st.toggle(
+            "Modo Privacidade (LGPD)",
+            value=st.session_state["modo_privacidade"],
+            help="Mascara e-mails e telefones durante apresentações.",
+        )
+
         leads_user = listar_leads_visiveis(db, usuario_logado)
         quentes_user = sum(1 for l in leads_user if l.classificacao_atual == "LEAD QUENTE")
         s1, s2 = st.columns(2)
@@ -565,7 +623,6 @@ else:
 
         st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
 
-        # Navegação Categorizada
         st.caption("GESTÃO COMERCIAL")
         itens_comercial = ["Dashboard", "Gestão de Leads (CRM)", "Carteira de Imóveis"]
         if HAS_KANBAN:
@@ -616,7 +673,6 @@ else:
             st.session_state.clear()
             st.rerun()
 
-    # Roteamento das Páginas
     pagina = st.session_state["pagina_ativa"]
     if pagina == "Dashboard":
         render_dashboard_executivo(usuario_logado)
