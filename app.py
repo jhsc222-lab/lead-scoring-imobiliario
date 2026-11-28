@@ -506,7 +506,7 @@ def render_recomendacoes_inteligentes(usuario_logado: Usuario):
 def render_usuarios_corretores(usuario_atual: Usuario):
     render_page_header(
         "Usuários e Corretores",
-        "Gerenciamento de contas, permissões de acesso e metas comerciais da equipe.",
+        "Gerenciamento de contas, promoções de perfil e metas comerciais da equipe.",
         categoria="Administração",
     )
 
@@ -514,13 +514,17 @@ def render_usuarios_corretores(usuario_atual: Usuario):
         _alerta_saas("Acesso negado: área exclusiva do Administrador.", tipo="danger")
         return
 
-    tab_lista, tab_novo = st.tabs(["Equipe e Visitantes", "Novo Usuário"])
+    tab_lista, tab_permissoes, tab_novo = st.tabs([
+        "Equipe e Visitantes",
+        "Alterar Perfil / Permissões",
+        "Novo Usuário",
+    ])
 
     with tab_lista:
         usuarios = db.query(Usuario).all()
         for u in usuarios:
             with st.container(border=True):
-                c1, c2, c3, c4 = st.columns([2.6, 1.5, 1.3, 1.4])
+                c1, c2, c3, c4 = st.columns([2.5, 1.5, 1.1, 1.4])
                 iniciais = _iniciais_usuario(u.nome)
                 c1.markdown(
                     f"""
@@ -548,6 +552,65 @@ def render_usuarios_corretores(usuario_atual: Usuario):
                         db.commit()
                         registrar_auditoria(db, usuario_atual.id, "STATUS_USUARIO", "Usuario", u.id, f"Ativo={novo_st}")
                         st.rerun()
+
+    with tab_permissoes:
+        st.subheader("Promover ou Alterar Nível de Acesso")
+        outros_usuarios = [u for u in db.query(Usuario).all() if u.id != usuario_atual.id]
+
+        if not outros_usuarios:
+            render_empty_state(
+                "Nenhum outro usuário cadastrado",
+                "Quando colegas criarem conta pelo Primeiro Acesso, eles aparecerão aqui para promoção.",
+            )
+        else:
+            with st.form("form_alterar_perfil"):
+                opcoes_u = {
+                    f"{u.nome} ({mascarar_email(u.email)}) — Atual: {u.perfil}": u
+                    for u in outros_usuarios
+                }
+                selecionado_label = st.selectbox("Selecione o Usuário *", list(opcoes_u.keys()))
+                usuario_alvo = opcoes_u[selecionado_label]
+
+                perfis_disp = ["VISITANTE", "CORRETOR", "GESTOR", "ADMINISTRADOR"]
+                idx_atual = perfis_disp.index(usuario_alvo.perfil) if usuario_alvo.perfil in perfis_disp else 0
+                novo_perfil = st.selectbox("Novo Perfil de Acesso *", perfis_disp, index=idx_atual)
+
+                st.divider()
+                st.markdown("#### Dados Comerciais (Opcional — para Gestor ou Corretor)")
+                c_p1, c_p2 = st.columns(2)
+                creci_edit = c_p1.text_input("Registro CRECI", placeholder="Ex: 123456-F")
+                regiao_edit = c_p2.text_input("Região de Atuação", placeholder="Ex: Zona Sul, Pinheiros")
+
+                if st.form_submit_button("Salvar Novo Perfil", type="primary", use_container_width=True):
+                    perfil_anterior = usuario_alvo.perfil
+                    usuario_alvo.perfil = novo_perfil
+
+                    if novo_perfil in ["CORRETOR", "GESTOR"]:
+                        corr_existente = db.query(Corretor).filter(Corretor.usuario_id == usuario_alvo.id).first()
+                        if not corr_existente:
+                            db.add(Corretor(
+                                usuario_id=usuario_alvo.id,
+                                creci=creci_edit.strip() or "Em registro",
+                                especialidade_regiao=regiao_edit.strip() or "Geral",
+                                meta_mensal_vendas=3,
+                            ))
+                        else:
+                            if creci_edit.strip():
+                                corr_existente.creci = creci_edit.strip()
+                            if regiao_edit.strip():
+                                corr_existente.especialidade_regiao = regiao_edit.strip()
+
+                    db.commit()
+                    registrar_auditoria(
+                        db,
+                        usuario_atual.id,
+                        "ALTERAR_PERFIL",
+                        "Usuario",
+                        usuario_alvo.id,
+                        f"{perfil_anterior} -> {novo_perfil}",
+                    )
+                    st.success(f"Perfil de {usuario_alvo.nome} alterado de {perfil_anterior} para {novo_perfil}!")
+                    st.rerun()
 
     with tab_novo:
         with st.form("form_usuario_saas"):
