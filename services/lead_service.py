@@ -1,4 +1,5 @@
 from datetime import datetime
+import json
 from typing import Dict, List, Optional
 from sqlalchemy.orm import Session
 from database.models import Corretor, Imovel, Interacao, Lead, Pontuacao, Usuario
@@ -105,32 +106,50 @@ def _payload_para_scoring(lead: Lead) -> Dict:
         "canal_origem": getattr(lead, "canal_origem", None) or "Site Próprio",
         "finalidade": getattr(lead, "finalidade", None) or "Compra - Moradia",
         "tipo_imovel": getattr(lead, "tipo_imovel", None) or "Apartamento",
-        "renda_mensal": float(getattr(lead, "renda_mensal", 0.0) or 0.0),
-        "valor_orcamento": float(getattr(lead, "valor_orcamento", 0.0) or 0.0),
+        "renda_mensal": float(getattr(lead, "renda_mensal", 8000.0) or 8000.0),
+        "valor_orcamento": float(getattr(lead, "valor_orcamento", 400000.0) or 400000.0),
         "forma_pagamento": getattr(lead, "forma_pagamento", None) or "Financiamento Bancário",
-        "tempo_resposta_min": int(getattr(lead, "tempo_resposta_min", 15) or 15),
+        "tempo_resposta_min": int(getattr(lead, "tempo_resposta_min", 30) or 30),
         "mensagens_trocadas": int(getattr(lead, "mensagens_trocadas", 1) or 1),
         "dias_no_funil": int(dias_funil),
-        "urgencia": getattr(lead, "urgencia", None) or "Média (1 a 3 meses)",
+        "urgencia": getattr(lead, "urgencia", None) or "Média",
         "visita_realizada": bool(getattr(lead, "visita_realizada", False)),
         "simulacao_credito": bool(getattr(lead, "simulacao_credito", False)),
     }
 
+
+def _serializar_lista_fatores(valor) -> str:
+    if isinstance(valor, list):
+        return json.dumps(valor, ensure_ascii=False)
+    if isinstance(valor, str) and valor.strip():
+        return valor
+    return json.dumps([], ensure_ascii=False)
+
+
 def recalcular_e_salvar_score(db: Session, lead: Lead, usuario_id: Optional[int] = None) -> Dict:
-    """Calcula a pontuação via ML, atualiza o lead e grava histórico na tabela Pontuacao."""
+    """Calcula a pontuação via ML, atualiza o lead e grava histórico completo na tabela Pontuacao."""
     resultado = calcular_score_explicavel(_payload_para_scoring(lead))
-    lead.score_atual = float(resultado["score"])
-    lead.classificacao_atual = resultado["classificacao"]
+    score_val = float(resultado.get("score", 0.0))
+    prob_ml = round(min(max(score_val / 100.0, 0.0), 1.0), 4)
+
+    lead.score_atual = score_val
+    lead.classificacao_atual = resultado.get("classificacao", "LEAD FRIO")
     if hasattr(lead, "atualizado_em"):
         lead.atualizado_em = datetime.utcnow()
 
-    registro = Pontuacao(
-        lead_id=lead.id,
-        score=float(resultado["score"]),
-        classificacao=resultado["classificacao"],
-        justificativa=resultado["justificativa"],
-        recomendacao=resultado["proxima_acao"],
-    )
+    campos_pontuacao = {c.name for c in Pontuacao.__table__.columns}
+    atributos_pontuacao = {
+        "lead_id": lead.id,
+        "score": score_val,
+        "probabilidade_ml": prob_ml,
+        "classificacao": resultado.get("classificacao", "LEAD FRIO"),
+        "justificativa": resultado.get("justificativa", "Avaliação automática gerada pelo modelo."),
+        "fatores_positivos": _serializar_lista_fatores(resultado.get("fatores_positivos")),
+        "fatores_negativos": _serializar_lista_fatores(resultado.get("fatores_negativos")),
+        "recomendacao": resultado.get("proxima_acao", "Realizar contato de acompanhamento."),
+        "calculado_em": datetime.utcnow(),
+    }
+    registro = Pontuacao(**{k: v for k, v in atributos_pontuacao.items() if k in campos_pontuacao})
     db.add(registro)
     db.commit()
     db.refresh(lead)
@@ -142,7 +161,7 @@ def recalcular_e_salvar_score(db: Session, lead: Lead, usuario_id: Optional[int]
             "RECALCULAR_SCORE",
             "Lead",
             lead.id,
-            f"Score={resultado['score']} ({resultado['classificacao']})",
+            f"Score={score_val} ({resultado.get('classificacao')})",
         )
     return resultado
 
@@ -159,29 +178,35 @@ def criar_lead(db: Session, arg2, arg3=None) -> Lead:
         if corr:
             corretor_id = corr.id
 
+    telefone_limpo = (dados.get("telefone") or "").strip() or "Não informado"
+    regiao = (dados.get("regiao_interesse") or dados.get("bairro_interesse") or "").strip() or None
+
     campos_validos = {c.name for c in Lead.__table__.columns}
     atributos = {
-        "nome_completo": str(dados.get("nome_completo", "")).strip(),
+        "nome_completo": str(dados.get("nome_completo", "")).strip() or "Lead Sem Nome",
+        "telefone": telefone_limpo,
         "email": (dados.get("email") or "").strip().lower() or None,
-        "telefone": (dados.get("telefone") or "").strip() or None,
-        "canal_origem": dados.get("canal_origem", "Site Próprio"),
-        "finalidade": dados.get("finalidade", "Compra - Moradia"),
+        "cidade": (dados.get("cidade") or "").strip() or None,
+        "regiao_interesse": regiao,
         "tipo_imovel": dados.get("tipo_imovel", "Apartamento"),
-        "bairro_interesse": (dados.get("bairro_interesse") or "").strip() or None,
-        "renda_mensal": float(dados.get("renda_mensal", 0.0) or 0.0),
-        "valor_orcamento": float(dados.get("valor_orcamento", 0.0) or 0.0),
+        "finalidade": dados.get("finalidade", "Compra - Moradia"),
+        "renda_mensal": float(dados.get("renda_mensal", 8000.0) or 8000.0),
+        "valor_orcamento": float(dados.get("valor_orcamento", 400000.0) or 400000.0),
         "forma_pagamento": dados.get("forma_pagamento", "Financiamento Bancário"),
-        "tempo_resposta_min": int(dados.get("tempo_resposta_min", 15) or 15),
-        "mensagens_trocadas": int(dados.get("mensagens_trocadas", 1) or 1),
-        "dias_no_funil": int(dados.get("dias_no_funil", 1) or 1),
-        "urgencia": dados.get("urgencia", "Média (1 a 3 meses)"),
-        "visita_realizada": bool(dados.get("visita_realizada", False)),
+        "interesse_financiamento": bool(dados.get("interesse_financiamento", True)),
         "simulacao_credito": bool(dados.get("simulacao_credito", False)),
-        "etapa_funil": dados.get("etapa_funil", "Novo Lead"),
+        "quartos_desejados": int(dados.get("quartos_desejados", 2) or 2),
+        "urgencia": dados.get("urgencia", "Média"),
+        "canal_origem": dados.get("canal_origem", "Portal Imobiliário"),
+        "corretor_id": corretor_id,
+        "etapa_funil": dados.get("etapa_funil", "1. Novo lead"),
         "status_comercial": dados.get("status_comercial", "Ativo"),
+        "tempo_resposta_min": float(dados.get("tempo_resposta_min", 30.0) or 30.0),
+        "mensagens_trocadas": int(dados.get("mensagens_trocadas", 1) or 1),
+        "visita_realizada": bool(dados.get("visita_realizada", False)),
+        "disponibilidade_visita": dados.get("disponibilidade_visita", "Fins de semana"),
         "consentimento_lgpd": bool(dados.get("consentimento_lgpd", True)),
         "observacoes": (dados.get("observacoes") or "").strip() or None,
-        "corretor_id": corretor_id,
     }
     atributos_filtrados = {k: v for k, v in atributos.items() if k in campos_validos}
 
@@ -246,6 +271,8 @@ def registrar_nova_interacao(
         lead.etapa_funil = nova_etapa
     if novo_status and hasattr(lead, "status_comercial"):
         lead.status_comercial = novo_status
+    if hasattr(lead, "ultimo_contato_em"):
+        lead.ultimo_contato_em = datetime.utcnow()
 
     resultado_ia = recalcular_e_salvar_score(db, lead)
     if usuario_id:
