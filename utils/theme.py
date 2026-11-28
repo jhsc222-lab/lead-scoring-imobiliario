@@ -1,3 +1,4 @@
+from typing import Optional
 import streamlit as st
 
 PALETTE = {
@@ -5,7 +6,7 @@ PALETTE = {
     "bg_sidebar": "#18191E",
     "bg_card": "#202229",
     "bg_secondary": "#292C35",
-    "accent": "#6366F1",         # Azul-violeta SaaS
+    "accent": "#6366F1",
     "accent_hover": "#4F46E5",
     "accent_soft": "rgba(99, 102, 241, 0.14)",
     "text_primary": "#F3F4F6",
@@ -20,7 +21,7 @@ PALETTE = {
 }
 
 
-def mascarar_email(email: str | None, forcar: bool = False) -> str:
+def mascarar_email(email: Optional[str], forcar: bool = False) -> str:
     if not email:
         return "Não informado"
     ativo = forcar or st.session_state.get("modo_privacidade", True)
@@ -31,7 +32,7 @@ def mascarar_email(email: str | None, forcar: bool = False) -> str:
     return f"{prefixo}***@{dominio}"
 
 
-def mascarar_telefone(telefone: str | None, forcar: bool = False) -> str:
+def mascarar_telefone(telefone: Optional[str], forcar: bool = False) -> str:
     if not telefone:
         return ""
     ativo = forcar or st.session_state.get("modo_privacidade", True)
@@ -243,38 +244,4 @@ def render_kpi_card(titulo: str, valor: str, descricao: str, delta: str = "", co
         <div style="background:{PALETTE['bg_card']}; border:1px solid {PALETTE['border']};
                     border-radius:12px; padding:1.2rem; height:100%; margin-bottom:0.75rem; box-sizing:border-box; overflow:hidden;">
             {delta_html}
-            <div style="font-size:0.84rem; font-weight:500; color:{PALETTE['text_secondary']}; margin-bottom:0.35rem; line-height:1.3;">
-                {titulo}
-            </div>
-            <div style="font-size:1.75rem; font-weight:700; color:{PALETTE['text_primary']}; letter-spacing:-0.02em; margin-bottom:0.4rem; line-height:1.15;">
-                {valor}
-            </div>
-            <div style="font-size:0.79rem; color:{PALETTE['text_secondary']}; line-height:1.35;">
-                {descricao}
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
-def badge_html(texto: str, tipo: str = "neutral") -> str:
-    mapa = {
-        "quente": (PALETTE["danger"], PALETTE["danger_bg"]),
-        "morno": (PALETTE["warning"], PALETTE["warning_bg"]),
-        "frio": ("#60A5FA", "rgba(96, 165, 250, 0.14)"),
-        "ativo": (PALETTE["success"], PALETTE["success_bg"]),
-        "convertido": (PALETTE["success"], PALETTE["success_bg"]),
-        "inativo": (PALETTE["text_secondary"], PALETTE["bg_secondary"]),
-        "perdido": (PALETTE["danger"], PALETTE["danger_bg"]),
-        "accent": (PALETTE["accent"], PALETTE["accent_soft"]),
-    }
-    fg, bg = mapa.get(tipo.lower(), (PALETTE["text_secondary"], PALETTE["bg_secondary"]))
-    return (
-        f"<span style='display:inline-block; background:{bg}; color:{fg}; "
-        f"border:1px solid {fg}33; padding:3px 10px; border-radius:999px; "
-        f"font-size:0.75rem; font-weight:600; white-space:nowrap;'>{texto}</span>"
-    )
-
-
-def render_empty_state(
+            <div style="font-size:0.84rem; font-weight:500; color:{PALETTE['text_secondary']}; margin-bottom:0.35rem; line-height:1.

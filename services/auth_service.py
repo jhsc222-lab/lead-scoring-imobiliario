@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import os
 import secrets
+from typing import Optional, Tuple
 import streamlit as st
 from sqlalchemy.orm import Session
 from database.models import Corretor, HistoricoAtividade, Usuario
@@ -23,7 +24,14 @@ def verificar_senha(senha: str, senha_hash: str) -> bool:
         return False
 
 
-def registrar_auditoria(db: Session, usuario_id: int | None, acao: str, entidade: str, entidade_id: int | None = None, detalhes: str = ""):
+def registrar_auditoria(
+    db: Session,
+    usuario_id: Optional[int],
+    acao: str,
+    entidade: str,
+    entidade_id: Optional[int] = None,
+    detalhes: str = "",
+):
     log = HistoricoAtividade(
         usuario_id=usuario_id,
         acao=acao,
@@ -35,7 +43,7 @@ def registrar_auditoria(db: Session, usuario_id: int | None, acao: str, entidade
     db.commit()
 
 
-def _obter_credenciais_admin() -> tuple[str, str]:
+def _obter_credenciais_admin() -> Tuple[str, str]:
     email_env = os.environ.get("ADMIN_EMAIL", "")
     senha_env = os.environ.get("ADMIN_PASSWORD", "")
     if not email_env or not senha_env:
@@ -49,7 +57,6 @@ def _obter_credenciais_admin() -> tuple[str, str]:
 
 
 def inicializar_admin_padrao(db: Session):
-    """Cria o usuário Administrador inicial usando secrets privados se o banco estiver vazio."""
     existe_admin = db.query(Usuario).first()
     if not existe_admin:
         email_admin, senha_admin = _obter_credenciais_admin()
@@ -75,7 +82,7 @@ def inicializar_admin_padrao(db: Session):
         registrar_auditoria(db, admin.id, "INIT_SISTEMA", "Usuario", admin.id, "Conta administrativa inicializada.")
 
 
-def autenticar_usuario(db: Session, email: str, senha: str) -> Usuario | None:
+def autenticar_usuario(db: Session, email: str, senha: str) -> Optional[Usuario]:
     email_limpo = email.strip().lower()
     user = db.query(Usuario).filter(Usuario.email == email_limpo, Usuario.ativo == True).first()
     if user and verificar_senha(senha, user.senha_hash):
@@ -91,7 +98,7 @@ def autenticar_usuario(db: Session, email: str, senha: str) -> Usuario | None:
     return None
 
 
-def gerar_token_recuperacao(db: Session, email: str) -> str | None:
+def gerar_token_recuperacao(db: Session, email: str) -> Optional[str]:
     user = db.query(Usuario).filter(Usuario.email == email.strip().lower(), Usuario.ativo == True).first()
     if not user:
         return None
