@@ -229,19 +229,4 @@ def render_kpi_card(titulo: str, valor: str, descricao: str, delta: str = "", co
         "positive": (PALETTE["success"], PALETTE["success_bg"]),
         "warning": (PALETTE["warning"], PALETTE["warning_bg"]),
         "danger": (PALETTE["danger"], PALETTE["danger_bg"]),
-        "neutral": (PALETTE["accent"], PALETTE["accent_soft"]),
-    }
-    fg, bg = cores.get(cor_delta, cores["neutral"])
-    delta_html = (
-        f"<div style='margin-bottom:0.55rem;'>"
-        f"<span style='display:inline-block; background:{bg}; color:{fg}; border:1px solid {fg}33; "
-        f"padding:3px 10px; border-radius:999px; font-size:0.72rem; font-weight:600; white-space:nowrap;'>"
-        f"{delta}</span></div>"
-        if delta else ""
-    )
-    st.markdown(
-        f"""
-        <div style="background:{PALETTE['bg_card']}; border:1px solid {PALETTE['border']};
-                    border-radius:12px; padding:1.2rem; height:100%; margin-bottom:0.75rem; box-sizing:border-box; overflow:hidden;">
-            {delta_html}
-            <div style="font-size:0.84rem; font-weight:500; color:{PALETTE['text_secondary']}; margin-bottom:0.35rem; line-height:1.
+        "neutral": (PALETTE
