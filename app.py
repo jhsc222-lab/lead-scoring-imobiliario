@@ -57,59 +57,15 @@ def _iniciais_usuario(nome: str) -> str:
 
 
 def tela_login():
-    st.markdown("<div style='height: 3vh;'></div>", unsafe_allow_html=True)
-    _, col_centro, _ = st.columns([1, 1.35, 1])
-
-    with col_centro:
-        st.markdown(
-            f"""
-            <div style="text-align:center; margin-bottom:1.75rem;">
-                <div style="display:inline-flex; align-items:center; justify-content:center;
-                            width:48px; height:48px; border-radius:12px;
-                            background:linear-gradient(135deg, {PALETTE['accent']}, #4F46E5);
-                            color:#FFF; font-weight:700; font-size:1.3rem; margin-bottom:0.8rem;">
-                    ◈
-                </div>
-                <div style="font-size:1.65rem; font-weight:700; color:{PALETTE['text_primary']}; letter-spacing:-0.02em;">
-                    ImobiCore AI
-                </div>
-                <div style="font-size:0.9rem; color:{PALETTE['text_secondary']}; margin-top:4px;">
-                    Plataforma de Gestão Comercial e Lead Scoring Imobiliário
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-        aba_login, aba_recuperar = st.tabs(["Acesso ao Sistema", "Recuperar Senha"])
-
-        with aba_login:
-            with st.form("form_login"):
-                email = st.text_input("E-mail corporativo", placeholder="nome@imobiliaria.com")
-                senha = st.text_input("Senha", type="password", placeholder="Digite sua senha")
-                st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
-                entrar = st.form_submit_button("Entrar na Plataforma", type="primary", use_container_width=True)
-
-                if entrar:
-                    with st.spinner("Validando credenciais..."):
-                        user = autenticar_usuario(db, email, senha)
-                    if user:
-                        st.session_state["usuario_id"] = user.id
-                        st.session_state["usuario_nome"] = user.nome
-                        st.session_state["usuario_perfil"] = user.perfil
-                        st.rerun()
-                    else:
-                        st.error("Credenciais inválidas ou conta desativada.")
-
-            with aba_recuperar:
-            st.markdown("Informe seu e-mail cadastrado para gerar um código de redefinição.")
+   with aba_recuperar:
+            st.markdown("Solicite um código de verificação para redefinição de senha.")
             email_rec = st.text_input("E-mail cadastrado", key="email_rec")
             if st.button("Solicitar Código", use_container_width=True):
                 token = gerar_token_recuperacao(db, email_rec)
                 if token:
-                    st.info(f"Código de verificação gerado: **{token}**")
+                    st.success("Se o e-mail estiver ativo na base, um código de validação foi gerado pelo administrador.")
                 else:
-                    st.error("E-mail não localizado na base ativa.")
+                    st.error("Não foi possível validar o e-mail informado.")
 
             st.divider()
             with st.form("form_redefinir"):
@@ -120,10 +76,9 @@ def tela_login():
                     if len(nova_senha) < 6:
                         st.warning("Utilize no mínimo 6 caracteres.")
                     elif redefinir_senha_com_token(db, email_rec, token_in, nova_senha):
-                        st.success("Senha atualizada. Acesse pela aba de login.")
+                        st.success("Senha atualizada com sucesso.")
                     else:
                         st.error("Código inválido ou expirado.")
-
 
 def render_dashboard_executivo(usuario_logado: Usuario):
     render_page_header(
