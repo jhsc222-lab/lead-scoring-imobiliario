@@ -3,11 +3,12 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 from database.connection import Base, engine, get_db
-from database.models import Corretor, HistoricoAtividade, Lead, Usuario
+from database.models import Corretor, HistoricoAtividade, Imovel, Lead, Usuario
 from modules.imoveis_view import render_catalogo_imoveis
 from modules.leads_view import render_gestao_leads
 from services.auth_service import (
     autenticar_usuario,
+    cadastrar_primeiro_acesso,
     gerar_hash_senha,
     gerar_token_recuperacao,
     inicializar_admin_padrao,
@@ -21,6 +22,7 @@ from utils.theme import (
     aplicar_tema_saas,
     badge_html,
     mascarar_email,
+    mascarar_telefone,
     render_empty_state,
     render_kpi_card,
     render_page_header,
@@ -60,13 +62,13 @@ def _iniciais_usuario(nome: str) -> str:
 
 
 def tela_login():
-    st.markdown("<div style='height: 4vh;'></div>", unsafe_allow_html=True)
-    _, col_centro, _ = st.columns([1, 1.35, 1])
+    st.markdown("<div style='height: 3vh;'></div>", unsafe_allow_html=True)
+    _, col_centro, _ = st.columns([1, 1.45, 1])
 
     with col_centro:
         st.markdown(
             f"""
-            <div style="text-align:center; margin-bottom:1.75rem;">
+            <div style="text-align:center; margin-bottom:1.5rem;">
                 <div style="display:inline-flex; align-items:center; justify-content:center;
                             width:48px; height:48px; border-radius:12px;
                             background:linear-gradient(135deg, {PALETTE['accent']}, #4F46E5);
@@ -77,14 +79,18 @@ def tela_login():
                     ImobiCore AI
                 </div>
                 <div style="font-size:0.9rem; color:{PALETTE['text_secondary']}; margin-top:4px;">
-                    Acesso Restrito · Plataforma de Inteligência Imobiliária
+                    Plataforma de Inteligência Comercial e Lead Scoring Imobiliário
                 </div>
             </div>
             """,
             unsafe_allow_html=True,
         )
 
-        aba_login, aba_recuperar = st.tabs(["Acesso ao Sistema", "Recuperar Senha"])
+        aba_login, aba_cadastro, aba_recuperar = st.tabs([
+            "Acesso ao Sistema",
+            "Primeiro Acesso",
+            "Recuperar Senha",
+        ])
 
         with aba_login:
             with st.form("form_login"):
@@ -103,6 +109,27 @@ def tela_login():
                         st.rerun()
                     else:
                         st.error("Credenciais inválidas ou conta inativa.")
+
+        with aba_cadastro:
+            st.caption("Crie uma conta de demonstração (perfil Visitante — somente visualização e simulação).")
+            with st.form("form_primeiro_acesso"):
+                nome_novo = st.text_input("Nome completo", placeholder="Ex: Maria Silva")
+                email_novo = st.text_input("Seu e-mail", placeholder="Ex: maria@email.com")
+                c_s1, c_s2 = st.columns(2)
+                senha_nova = c_s1.text_input("Crie uma senha (mín. 6 caracteres)", type="password")
+                senha_conf = c_s2.text_input("Confirme a senha", type="password")
+                st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
+                criar = st.form_submit_button("Criar Conta de Acesso", type="primary", use_container_width=True)
+
+                if criar:
+                    if senha_nova != senha_conf:
+                        st.error("As senhas digitadas não conferem.")
+                    else:
+                        ok, msg = cadastrar_primeiro_acesso(db, nome_novo, email_novo, senha_nova)
+                        if ok:
+                            st.success(msg)
+                        else:
+                            st.error(msg)
 
         with aba_recuperar:
             st.markdown("Solicite um código de verificação para redefinição de senha.")
@@ -283,6 +310,60 @@ def render_dashboard_executivo(usuario_logado: Usuario):
             st.dataframe(perf_df, use_container_width=True, hide_index=True, height=290)
 
 
+def render_leads_somente_leitura(usuario_logado: Usuario):
+    render_page_header(
+        "Gestão de Leads (CRM) — Consulta",
+        "Visualização da carteira de clientes qualificados (Modo Visitante: edição bloqueada).",
+        categoria="Gestão Comercial",
+    )
+    leads = listar_leads_visiveis(db, usuario_logado)
+    if not leads:
+        render_empty_state("Nenhum lead cadastrado na base", "Aguarde a equipe comercial registrar leads.")
+        return
+
+    df = pd.DataFrame([
+        {
+            "ID": l.id,
+            "Cliente": l.nome_completo,
+            "Contato": mascarar_telefone(l.telefone, forcar=True),
+            "E-mail": mascarar_email(l.email, forcar=True),
+            "Interesse": f"{l.finalidade} · {l.tipo_imovel}",
+            "Orçamento": f"R$ {l.valor_orcamento:,.0f}",
+            "Score IA": f"{l.score_atual:.0f} pts",
+            "Classificação": l.classificacao_atual,
+            "Status": l.status_comercial,
+        }
+        for l in leads
+    ])
+    st.dataframe(df, use_container_width=True, hide_index=True)
+
+
+def render_imoveis_somente_leitura():
+    render_page_header(
+        "Carteira de Imóveis — Consulta",
+        "Catálogo de imóveis disponíveis para correspondência com leads (Modo Visitante: edição bloqueada).",
+        categoria="Gestão Comercial",
+    )
+    imoveis = db.query(Imovel).all()
+    if not imoveis:
+        render_empty_state("Nenhum imóvel cadastrado", "A carteira de imóveis ainda está vazia.")
+        return
+
+    df = pd.DataFrame([
+        {
+            "Código": i.codigo_referencia or f"IMV-{i.id}",
+            "Título": i.titulo,
+            "Tipo": i.tipo_imovel,
+            "Finalidade": i.finalidade,
+            "Bairro / Cidade": f"{i.bairro} - {i.cidade}",
+            "Valor": f"R$ {i.valor:,.0f}",
+            "Status": i.status,
+        }
+        for i in imoveis
+    ])
+    st.dataframe(df, use_container_width=True, hide_index=True)
+
+
 def render_simulador_ia():
     render_page_header(
         "Simulador de Lead Scoring (IA)",
@@ -410,10 +491,10 @@ def render_usuarios_corretores(usuario_atual: Usuario):
     )
 
     if usuario_atual.perfil != "ADMINISTRADOR":
-        st.warning("Acesso restrito ao perfil Administrador.")
+        st.error("Acesso negado: área exclusiva do Administrador.")
         return
 
-    tab_lista, tab_novo = st.tabs(["Equipe Cadastrada", "Novo Usuário"])
+    tab_lista, tab_novo = st.tabs(["Equipe e Visitantes", "Novo Usuário"])
 
     with tab_lista:
         usuarios = db.query(Usuario).all()
@@ -455,7 +536,7 @@ def render_usuarios_corretores(usuario_atual: Usuario):
             nome = c1.text_input("Nome Completo *")
             email = c2.text_input("E-mail Corporativo *")
             senha = c1.text_input("Senha Inicial *", type="password")
-            perfil = c2.selectbox("Perfil de Acesso *", ["CORRETOR", "GESTOR", "ADMINISTRADOR"])
+            perfil = c2.selectbox("Perfil de Acesso *", ["CORRETOR", "GESTOR", "VISITANTE", "ADMINISTRADOR"])
 
             st.divider()
             st.markdown("#### 2. Dados Comerciais (Corretores e Gestores)")
@@ -501,7 +582,7 @@ def render_auditoria_lgpd(usuario_atual: Usuario):
     )
 
     if usuario_atual.perfil != "ADMINISTRADOR":
-        st.warning("Acesso restrito ao perfil Administrador.")
+        st.error("Acesso negado: área exclusiva do Administrador.")
         return
 
     logs = db.query(HistoricoAtividade).order_by(HistoricoAtividade.criado_em.desc()).limit(100).all()
@@ -536,6 +617,10 @@ def render_configuracoes(usuario_atual: Usuario):
         "Defina seu e-mail e senha exclusivos para apresentação e operação.",
         categoria="Administração",
     )
+    if usuario_atual.perfil != "ADMINISTRADOR":
+        st.error("Acesso negado: somente o Administrador pode alterar configurações do sistema.")
+        return
+
     with st.container(border=True):
         st.subheader("Atualizar Credenciais de Acesso")
         with st.form("form_trocar_credenciais"):
@@ -569,6 +654,12 @@ else:
     if not usuario_logado or not usuario_logado.ativo:
         st.session_state.clear()
         st.rerun()
+
+    eh_visitante = usuario_logado.perfil == "VISITANTE"
+    eh_admin = usuario_logado.perfil == "ADMINISTRADOR"
+
+    if eh_visitante:
+        st.session_state["modo_privacidade"] = True
 
     if "pagina_ativa" not in st.session_state:
         st.session_state["pagina_ativa"] = "Dashboard"
@@ -609,11 +700,12 @@ else:
             unsafe_allow_html=True,
         )
 
-        st.session_state["modo_privacidade"] = st.toggle(
-            "Modo Privacidade (LGPD)",
-            value=st.session_state["modo_privacidade"],
-            help="Mascara e-mails e telefones durante apresentações.",
-        )
+        if not eh_visitante:
+            st.session_state["modo_privacidade"] = st.toggle(
+                "Modo Privacidade (LGPD)",
+                value=st.session_state["modo_privacidade"],
+                help="Mascara e-mails e telefones durante apresentações.",
+            )
 
         leads_user = listar_leads_visiveis(db, usuario_logado)
         quentes_user = sum(1 for l in leads_user if l.classificacao_atual == "LEAD QUENTE")
@@ -625,9 +717,9 @@ else:
 
         st.caption("GESTÃO COMERCIAL")
         itens_comercial = ["Dashboard", "Gestão de Leads (CRM)", "Carteira de Imóveis"]
-        if HAS_KANBAN:
+        if HAS_KANBAN and not eh_visitante:
             itens_comercial.insert(1, "Funil Kanban")
-        if HAS_AGENDA:
+        if HAS_AGENDA and not eh_visitante:
             itens_comercial.append("Agenda & Follow-up")
 
         for item in itens_comercial:
@@ -654,18 +746,19 @@ else:
                 st.session_state["pagina_ativa"] = item
                 st.rerun()
 
-        st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
-        st.caption("ADMINISTRAÇÃO")
-        for item in ["Usuários e Corretores", "Auditoria e LGPD", "Configurações"]:
-            ativo = st.session_state["pagina_ativa"] == item
-            if st.button(
-                item,
-                key=f"nav_{item}",
-                type="primary" if ativo else "secondary",
-                use_container_width=True,
-            ):
-                st.session_state["pagina_ativa"] = item
-                st.rerun()
+        if eh_admin:
+            st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
+            st.caption("ADMINISTRAÇÃO")
+            for item in ["Usuários e Corretores", "Auditoria e LGPD", "Configurações"]:
+                ativo = st.session_state["pagina_ativa"] == item
+                if st.button(
+                    item,
+                    key=f"nav_{item}",
+                    type="primary" if ativo else "secondary",
+                    use_container_width=True,
+                ):
+                    st.session_state["pagina_ativa"] = item
+                    st.rerun()
 
         st.divider()
         if st.button("Encerrar Sessão", key="btn_logout", use_container_width=True):
@@ -673,16 +766,25 @@ else:
             st.session_state.clear()
             st.rerun()
 
+    if eh_visitante:
+        st.info("Modo Visitante (Somente Leitura) — Você pode navegar pelos indicadores, consultar o catálogo e testar o Simulador de IA, sem permissão para alterar registros ou configurações do sistema.")
+
     pagina = st.session_state["pagina_ativa"]
     if pagina == "Dashboard":
         render_dashboard_executivo(usuario_logado)
-    elif pagina == "Funil Kanban" and HAS_KANBAN:
+    elif pagina == "Funil Kanban" and HAS_KANBAN and not eh_visitante:
         render_funil_kanban(db, usuario_logado)
     elif pagina == "Gestão de Leads (CRM)":
-        render_gestao_leads(db, usuario_logado)
+        if eh_visitante:
+            render_leads_somente_leitura(usuario_logado)
+        else:
+            render_gestao_leads(db, usuario_logado)
     elif pagina == "Carteira de Imóveis":
-        render_catalogo_imoveis(db, usuario_logado)
-    elif pagina == "Agenda & Follow-up" and HAS_AGENDA:
+        if eh_visitante:
+            render_imoveis_somente_leitura()
+        else:
+            render_catalogo_imoveis(db, usuario_logado)
+    elif pagina == "Agenda & Follow-up" and HAS_AGENDA and not eh_visitante:
         render_agenda_followup(db, usuario_logado)
     elif pagina == "Simulador de IA":
         render_simulador_ia()

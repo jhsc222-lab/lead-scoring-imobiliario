@@ -82,6 +82,44 @@ def inicializar_admin_padrao(db: Session):
         registrar_auditoria(db, admin.id, "INIT_SISTEMA", "Usuario", admin.id, "Conta administrativa inicializada.")
 
 
+def cadastrar_primeiro_acesso(db: Session, nome: str, email: str, senha: str) -> Tuple[bool, str]:
+    """Cria uma conta pública restrita (perfil VISITANTE - somente leitura)."""
+    nome_limpo = nome.strip()
+    email_limpo = email.strip().lower()
+
+    if len(nome_limpo) < 3:
+        return False, "Informe seu nome completo (mínimo 3 caracteres)."
+    if "@" not in email_limpo or "." not in email_limpo:
+        return False, "Informe um endereço de e-mail válido."
+    if len(senha) < 6:
+        return False, "A senha deve conter no mínimo 6 caracteres."
+
+    existe = db.query(Usuario).filter(Usuario.email == email_limpo).first()
+    if existe:
+        return False, "Este e-mail já está cadastrado. Utilize a aba 'Acesso ao Sistema'."
+
+    novo_usuario = Usuario(
+        nome=nome_limpo,
+        email=email_limpo,
+        senha_hash=gerar_hash_senha(senha),
+        perfil="VISITANTE",
+        ativo=True,
+    )
+    db.add(novo_usuario)
+    db.commit()
+    db.refresh(novo_usuario)
+
+    registrar_auditoria(
+        db,
+        novo_usuario.id,
+        "AUTO_CADASTRO_VISITANTE",
+        "Usuario",
+        novo_usuario.id,
+        f"Primeiro acesso criado ({mascarar_email(email_limpo, forcar=True)})",
+    )
+    return True, "Conta criada com sucesso! Faça login na aba 'Acesso ao Sistema'."
+
+
 def autenticar_usuario(db: Session, email: str, senha: str) -> Optional[Usuario]:
     email_limpo = email.strip().lower()
     user = db.query(Usuario).filter(Usuario.email == email_limpo, Usuario.ativo == True).first()
