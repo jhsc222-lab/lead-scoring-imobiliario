@@ -505,8 +505,8 @@ def render_recomendacoes_inteligentes(usuario_logado: Usuario):
 
 def render_usuarios_corretores(usuario_atual: Usuario):
     render_page_header(
-        "Usuários e Corretores",
-        "Gerenciamento de contas, promoções de perfil e metas comerciais da equipe.",
+        "Gestão de Usuários e Permissões",
+        "Gerencie contas, promova visitantes a Gestor ou Administrador e controle o acesso da equipe.",
         categoria="Administração",
     )
 
@@ -516,31 +516,42 @@ def render_usuarios_corretores(usuario_atual: Usuario):
 
     tab_lista, tab_permissoes, tab_novo = st.tabs([
         "Equipe e Visitantes",
-        "Alterar Perfil / Permissões",
+        "Promover / Alterar Perfil",
         "Novo Usuário",
     ])
 
     with tab_lista:
+        f_busca, f_perfil = st.columns([2.5, 1.5])
+        busca_txt = f_busca.text_input("Buscar usuário por nome ou e-mail", placeholder="Digite para filtrar...", key="busca_usr")
+        filtro_p = f_perfil.selectbox("Filtrar por Perfil", ["Todos", "VISITANTE", "CORRETOR", "GESTOR", "ADMINISTRADOR"], key="filtro_p_usr")
+
         usuarios = db.query(Usuario).all()
+        if filtro_p != "Todos":
+            usuarios = [u for u in usuarios if u.perfil == filtro_p]
+        if busca_txt.strip():
+            termo = busca_txt.strip().lower()
+            usuarios = [u for u in usuarios if termo in (u.nome or "").lower() or termo in (u.email or "").lower()]
+
         for u in usuarios:
             with st.container(border=True):
-                c1, c2, c3, c4 = st.columns([2.5, 1.5, 1.1, 1.4])
+                c1, c2, c3, c4 = st.columns([2.6, 1.5, 1.1, 1.4])
                 iniciais = _iniciais_usuario(u.nome)
                 c1.markdown(
                     f"""
                     <div style="display:flex; align-items:center; gap:12px;">
-                        <div style="width:38px; height:38px; border-radius:50%; background:{PALETTE['accent_soft']};
-                                    color:{PALETTE['accent']}; display:flex; align-items:center; justify-content:center;
-                                    font-weight:700; font-size:0.85rem;">{iniciais}</div>
+                        <div style="width:40px; height:40px; border-radius:50%; background:{PALETTE['accent_soft']};
+                                    color:{PALETTE['accent']}; border:1px solid {PALETTE['accent']}44;
+                                    display:flex; align-items:center; justify-content:center;
+                                    font-weight:700; font-size:0.86rem; flex-shrink:0;">{iniciais}</div>
                         <div>
-                            <div style="font-weight:600;">{u.nome}</div>
-                            <div style="font-size:0.82rem; color:{PALETTE['text_secondary']};">{mascarar_email(u.email)}</div>
+                            <div style="font-weight:600; font-size:0.95rem;">{u.nome}</div>
+                            <div style="font-size:0.8rem; color:{PALETTE['text_secondary']};">{mascarar_email(u.email)}</div>
                         </div>
                     </div>
                     """,
                     unsafe_allow_html=True,
                 )
-                c2.markdown(f"**Perfil**<br>{u.perfil}", unsafe_allow_html=True)
+                c2.markdown(f"<span style='font-size:0.75rem; color:{PALETTE['text_secondary']};'>PERFIL</span><br><strong>{u.perfil}</strong>", unsafe_allow_html=True)
                 c3.markdown(
                     badge_html("Ativo" if u.ativo else "Inativo", "ativo" if u.ativo else "inativo"),
                     unsafe_allow_html=True,
@@ -554,7 +565,7 @@ def render_usuarios_corretores(usuario_atual: Usuario):
                         st.rerun()
 
     with tab_permissoes:
-        st.subheader("Promover ou Alterar Nível de Acesso")
+        st.subheader("Promover Visitante ou Alterar Perfil de Acesso")
         outros_usuarios = [u for u in db.query(Usuario).all() if u.id != usuario_atual.id]
 
         if not outros_usuarios:
