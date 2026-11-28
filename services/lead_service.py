@@ -93,21 +93,28 @@ def verificar_duplicados(db: Session, email: Optional[str], telefone: Optional[s
 
 
 def _payload_para_scoring(lead: Lead) -> Dict:
-    return {
-        "canal_origem": lead.canal_origem or "Site Próprio",
-        "finalidade": lead.finalidade or "Compra - Moradia",
-        "tipo_imovel": lead.tipo_imovel or "Apartamento",
-        "renda_mensal": float(lead.renda_mensal or 0.0),
-        "valor_orcamento": float(lead.valor_orcamento or 0.0),
-        "forma_pagamento": lead.forma_pagamento or "Financiamento Bancário",
-        "tempo_resposta_min": int(lead.tempo_resposta_min or 15),
-        "mensagens_trocadas": int(lead.mensagens_trocadas or 1),
-        "dias_no_funil": int(lead.dias_no_funil or 1),
-        "urgencia": lead.urgencia or "Média (1 a 3 meses)",
-        "visita_realizada": bool(lead.visita_realizada),
-        "simulacao_credito": bool(lead.simulacao_credito),
-    }
+    dias_funil = getattr(lead, "dias_no_funil", None)
+    if dias_funil is None:
+        dias_funil = getattr(lead, "dias_no_estagio", None)
+    if dias_funil is None and getattr(lead, "criado_em", None):
+        dias_funil = max(1, (datetime.utcnow() - lead.criado_em).days + 1)
+    if dias_funil is None:
+        dias_funil = 1
 
+    return {
+        "canal_origem": getattr(lead, "canal_origem", None) or "Site Próprio",
+        "finalidade": getattr(lead, "finalidade", None) or "Compra - Moradia",
+        "tipo_imovel": getattr(lead, "tipo_imovel", None) or "Apartamento",
+        "renda_mensal": float(getattr(lead, "renda_mensal", 0.0) or 0.0),
+        "valor_orcamento": float(getattr(lead, "valor_orcamento", 0.0) or 0.0),
+        "forma_pagamento": getattr(lead, "forma_pagamento", None) or "Financiamento Bancário",
+        "tempo_resposta_min": int(getattr(lead, "tempo_resposta_min", 15) or 15),
+        "mensagens_trocadas": int(getattr(lead, "mensagens_trocadas", 1) or 1),
+        "dias_no_funil": int(dias_funil),
+        "urgencia": getattr(lead, "urgencia", None) or "Média (1 a 3 meses)",
+        "visita_realizada": bool(getattr(lead, "visita_realizada", False)),
+        "simulacao_credito": bool(getattr(lead, "simulacao_credito", False)),
+    }
 
 def recalcular_e_salvar_score(db: Session, lead: Lead, usuario_id: Optional[int] = None) -> Dict:
     """Calcula a pontuação via ML, atualiza o lead e grava histórico na tabela Pontuacao."""
