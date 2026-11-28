@@ -101,10 +101,7 @@ def tela_login():
                     else:
                         st.error("Credenciais inválidas ou conta desativada.")
 
-            with st.expander("Credenciais padrão de primeiro acesso"):
-                st.code("E-mail: admin@imobiliaria.com\nSenha:  Admin@123")
-
-        with aba_recuperar:
+            with aba_recuperar:
             st.markdown("Informe seu e-mail cadastrado para gerar um código de redefinição.")
             email_rec = st.text_input("E-mail cadastrado", key="email_rec")
             if st.button("Solicitar Código", use_container_width=True):
